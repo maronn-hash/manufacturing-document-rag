@@ -34,6 +34,8 @@ flowchart TD
 
 白書には、文字を選択できる本文と、画像に埋め込まれた文字が混在しています。本文は文字の位置や大きさを残せるように、PDFから直接取り出します。スキャンしたページや図の中の文字には、画像から文字を読み取る機能（OCR）を使います。これにより、PDFからそのまま取り出せる文字をOCRで誤読する機会を減らせます。
 
+[同じ白書340ページでJapanese Hybrid PDF RAGと読み取り結果を比較する](docs/PDF_READER_COMPARISON.md)
+
 ### 表や複雑なレイアウトで起きる問題と対処
 
 「困ること」をクリックすると、具体例と対処方法を確認できます。
@@ -102,3 +104,4 @@ flowchart TD
 - [対象業務とユースケースの仮定](docs/USE_CASE.md)
 - [チャットボット全体のシステム概要](docs/SYSTEM_OVERVIEW.md)
 - [PDF読み取りのシステム概要](docs/PDF_READER_OVERVIEW.md)
+- [PDF読み取りの比較（本文・見出し・表・グラフ）](docs/PDF_READER_COMPARISON.md)
