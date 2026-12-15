@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="608" viewBox="0 0 960 608" role="img" aria-labelledby="title desc" lang="ja">
+  <title id="title">システムの全体像</title>
+  <desc id="desc">資料を登録するときにPDFの内容と出典を索引に保存します。質問するときは索引から関連箇所を探し、根拠が十分なら出典付きで回答し、足りなければ資料から確認できないと伝えます。</desc>
+  <style>
+    text { font: 20px "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Meiryo", sans-serif; text-anchor: middle; fill: #1f3449 }
+    .heading { font-size: 23px; font-weight: 700; fill: #18558d }
+    .query .heading { fill: #0c695f }
+    .panel { fill: #eff6ff; stroke: #afcbee; stroke-width: 1.5 }
+    .query .panel { fill: #ecf8f6; stroke: #a3d6cb }
+    .step { fill: #fff; stroke: #7299c1; stroke-width: 1.6 }
+    .query .step { stroke: #589e93 }
+    .arrow { stroke: #53687c; stroke-width: 2.3; stroke-linejoin: round; fill: none; marker-end: url(#tip) }
+    .tip { fill: #53687c }
+    .branch { font-size: 18px; font-weight: 700 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fa }
+      .heading { fill: #aad2ff }
+      .query .heading { fill: #8ce4d2 }
+      .panel { fill: #162637; stroke: #405e7d }
+      .query .panel { fill: #102d2d; stroke: #35665e }
+      .step { fill: #1c3248; stroke: #7faddc }
+      .query .step { fill: #193b3a; stroke: #68b5a8 }
+      .arrow { stroke: #b1c4d5 }
+      .tip { fill: #b1c4d5 }
+    }
+  </style>
+  <defs>
+    <marker id="tip" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="tip" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <!-- 左右の枠はそれぞれの中心が y=304。見出しも帯の中央に配置。 -->
+  <g>
+    <rect class="panel" x="8" y="94" width="368" height="420" rx="16"/>
+    <text x="192" y="143" class="heading"><tspan x="192" dy="0">資料を登録するとき</tspan></text>
+    <rect class="step" x="30" y="174" width="324" height="84" rx="6"/>
+    <text x="192" y="209.5"><tspan x="192" dy="0">PDFから本文・図表と</tspan><tspan x="192" dy="27">ページ番号を読み取る</tspan></text>
+    <rect class="step" x="30" y="300" width="324" height="84" rx="6"/>
+    <text x="192" y="335.5"><tspan x="192" dy="0">見出しや段落で本文を区切り、</tspan><tspan x="192" dy="27">元のページ番号を残す</tspan></text>
+    <rect class="step" x="30" y="426" width="324" height="60" rx="6"/>
+    <text x="192" y="463"><tspan x="192" dy="0">検索用の索引</tspan></text>
+    <path class="arrow" d="M192 259V297"/>
+    <path class="arrow" d="M192 385V423"/>
+  </g>
+  <g class="query">
+    <rect class="panel" x="432" y="8" width="520" height="592" rx="16"/>
+    <text x="692" y="57" class="heading"><tspan x="692" dy="0">質問するとき</tspan></text>
+    <rect class="step" x="522" y="88" width="340" height="68" rx="6"/>
+    <text x="692" y="129"><tspan x="692" dy="0">チャット画面で質問する</tspan></text>
+    <rect class="step" x="522" y="204" width="340" height="68" rx="6"/>
+    <text x="692" y="245"><tspan x="692" dy="0">質問に関連する箇所を探す</tspan></text>
+    <rect class="step" x="522" y="320" width="340" height="68" rx="6"/>
+    <text x="692" y="361"><tspan x="692" dy="0">回答の根拠が十分にあるか</tspan></text>
+    <path class="arrow" d="M692 157V201"/>
+    <path class="arrow" d="M692 273V317"/>
+    <path class="arrow" d="M692 389V413H570V466"/>
+    <path class="arrow" d="M692 389V413H814V466"/>
+    <text x="609" y="447" class="branch"><tspan x="609" dy="0">ある</tspan></text>
+    <text x="868" y="447" class="branch"><tspan x="868" dy="0">足りない</tspan></text>
+    <rect class="step" x="456" y="469" width="228" height="103" rx="6"/>
+    <text x="570" y="514"><tspan x="570" dy="0">AIが回答を作り、</tspan><tspan x="570" dy="27">出典と一緒に表示する</tspan></text>
+    <rect class="step" x="700" y="469" width="228" height="103" rx="6"/>
+    <text x="814" y="514"><tspan x="814" dy="0">資料からは</tspan><tspan x="814" dy="27">確認できないと伝える</tspan></text>
+  </g>
+  <path class="arrow" d="M355 456H394Q404 456 404 446V248Q404 238 414 238H519"/>
+</svg>
