@@ -216,11 +216,8 @@ def start_reading(state: ReviewState, data: dict) -> None:
     pages = data.get("pages", "all")
     profile = data.get("profile", "standard")
     tables = bool(data.get("tables", True))
-    ocr_mode = data.get("ocr", "auto")
     charts = bool(data.get("charts", True))
     vision_model = data.get("vision_model") or None
-    if ocr_mode not in ("auto", "always", "off", "tables"):
-        raise ValueError("OCR設定を確認してください。")
     if vision_model is not None and (
         not isinstance(vision_model, str) or len(vision_model) > 200
     ):
@@ -254,7 +251,6 @@ def start_reading(state: ReviewState, data: dict) -> None:
                 tables,
                 progress=progress,
                 cancelled=state.stop.is_set,
-                ocr_mode=ocr_mode,
                 charts=charts,
                 vision_model=vision_model,
             )

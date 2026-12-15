@@ -45,7 +45,7 @@ import pdfplumber
 from pypdf import PdfReader
 
 from images import (
-    analyze, image_grid, extract_bar_charts, extract_image_tables, join_words,
+    analyze, extract_bar_charts, extract_image_tables, join_words,
     local_vision_models, native_charts, ocr_session, ocr_status, prepare_ocr_image,
     raster_bar_rectangles, read_image, render_page,
 )
@@ -94,7 +94,6 @@ class ReadOptions:
 
     profile: str
     tables: bool
-    ocr_mode: str
     charts: bool
     vision_model: str | None
 
@@ -123,7 +122,6 @@ def extract_pdf(
     tables: bool = True,
     progress: Callable[[int, int, str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
-    ocr_mode: str = "auto",
     charts: bool = True,
     vision_model: str | None = None,
 ) -> tuple[Path, dict]:
@@ -135,11 +133,11 @@ def extract_pdf(
 
     # 1. 原本と設定を確認する。ここで失敗した場合は出力フォルダーを作らない。
     source = Path(source).expanduser().resolve()
-    options = ReadOptions(profile, tables, ocr_mode, charts, vision_model)
+    options = ReadOptions(profile, tables, charts, vision_model)
     validate_input(source, options)
     started = time.perf_counter()
     document = open_document(source, pages)
-    ocr_config = ocr_status() if ocr_mode != "off" else {"available": False, "engine": None}
+    ocr_config = ocr_status()
 
     # 2. 読み取りごとに新しい保存先を作る。中止した場合も前回の結果は残る。
     run = create_output_folder(source, Path(output_root).expanduser().resolve())
@@ -185,8 +183,6 @@ def validate_input(source: Path, options: ReadOptions) -> None:
         raise ValueError(f"PDFが見つかりません: {source}")
     if options.profile not in ("standard", "whitepaper"):
         raise ValueError("未知の余白設定です。")
-    if options.ocr_mode not in ("off", "auto", "always", "tables"):
-        raise ValueError("OCR設定は auto / always / tables / off で指定してください。")
     if options.vision_model and options.vision_model not in local_vision_models()["models"]:
         raise ValueError(
             "画像対応のローカルOllamaモデルがありません。画像AIなしで実行できます。"
@@ -339,7 +335,7 @@ def read_page(page, index, document, run, options, reader, cancelled) -> dict:
             read_ruled_tables(page, record)
         try:
             enrich_page(
-                document.source, page, record, run, options.ocr_mode, reader,
+                document.source, page, record, run, reader,
                 charts_enabled=options.charts, vision_model=options.vision_model,
                 cancelled=cancelled, tables_enabled=options.tables,
             )
@@ -738,7 +734,6 @@ def enrich_page(
     page,
     record,
     run,
-    ocr_mode,
     ocr_config,
     charts_enabled,
     vision_model=None,
@@ -765,11 +760,10 @@ def enrich_page(
                 "verified": False,
             }
         )
-    regions = select_ocr_regions(page, record, ocr_mode)
-    if ocr_mode == "tables" and not tables_enabled:
-        regions = []
+    regions = select_ocr_regions(page, record)
     image = None
-    record["ocr_mode"] = ocr_mode
+    # 保存済みデータとの互換性のため、自動で処理したことを記録する。
+    record["ocr_mode"] = "auto"
     record["ocr_candidates"] = len(regions)
     try:
         if (regions and ocr_config.get("available")) or vision_model:
@@ -781,7 +775,7 @@ def enrich_page(
             )
         elif regions:
             read_image_regions(
-                image, regions, page, record, run, ocr_mode, ocr_config,
+                image, regions, page, record, run, ocr_config,
                 tables_enabled, charts_enabled, captions, cancelled,
             )
         merge_ocr_lines(record)
@@ -815,13 +809,9 @@ def enrich_page(
     record["warnings"] = list(dict.fromkeys(record["warnings"]))
 
 
-def select_ocr_regions(page, record, ocr_mode):
-    """自動ではページ内の全画像を対象にする。本文の量や画像の面積で切らない。"""
+def select_ocr_regions(page, record):
+    """全画像を対象にし、文字も画像も取り出せない場合はページ全体を読む。"""
     whole_page = [0, 0, page.width, page.height]
-    if ocr_mode == "off":
-        return []
-    if ocr_mode == "always":
-        return [whole_page]
 
     regions = []
     seen = set()
@@ -834,14 +824,14 @@ def select_ocr_regions(page, record, ocr_mode):
         seen.add(box)
         regions.append(list(box))
 
-    if not regions and ocr_mode == "auto" and not record["raw_text"].strip():
+    if not regions and not record["raw_text"].strip():
         # 文字の輪郭が図形になったPDFなど、直接取り出せる文字も画像もない場合。
         return [whole_page]
     return regions
 
 
 def read_image_regions(
-    image, regions, page, record, run, ocr_mode, ocr_config,
+    image, regions, page, record, run, ocr_config,
     tables_enabled, charts_enabled, captions, cancelled,
 ):
     """対象の画像を1枚ずつ読み取る。1枚の失敗で残りの画像を飛ばさない。"""
@@ -861,9 +851,6 @@ def read_image_regions(
         filename = f'p{record["pdf_page"]:04d}_ocr{index + 1:02d}.png'
         target = run / "images" / filename
         try:
-            if ocr_mode == "tables" and not image_grid(crop):
-                continue
-
             # 罫線は元の画像で調べ、文字は罫線を薄くした画像で読む。
             result = recognize_crop(crop, target, ocr_config)
             sx = (box[2] - box[0]) / crop.width
@@ -1090,7 +1077,7 @@ def build_summary(document, records, options, ocr_config, started) -> dict:
         "settings": {
             "profile": options.profile,
             "tables": options.tables,
-            "ocr": options.ocr_mode,
+            "ocr": "auto",
             "charts": options.charts,
             "vision_model": options.vision_model,
         },
@@ -1207,7 +1194,6 @@ def main():
         "--profile", choices=["standard", "whitepaper"], default="standard"
     )
     parser.add_argument("--no-tables", action="store_true")
-    parser.add_argument("--ocr", choices=["auto", "always", "off", "tables"], default="auto")
     parser.add_argument("--no-charts", action="store_true")
     parser.add_argument(
         "--vision-model", help="Optional installed local Ollama vision model"
@@ -1221,7 +1207,6 @@ def main():
             args.profile,
             not args.no_tables,
             progress=lambda n, total, text: print(f"[{n}/{total}] {text}", flush=True),
-            ocr_mode=args.ocr,
             charts=not args.no_charts,
             vision_model=args.vision_model,
         )

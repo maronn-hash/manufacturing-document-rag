@@ -6,10 +6,6 @@
 * { box-sizing:border-box}
 body { margin:0}
 main { max-width:1600px; margin:auto; padding:26px 34px}
-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:22px}
-.eyebrow { font-size:11px; letter-spacing:2px; color:#786397; font-weight:700; margin:0 0 9px}
-h1 { font-size:29px; letter-spacing:1px; margin:0; font-weight:700}
-.subtitle { color:#787181; margin:9px 0 0}
 .local { padding:9px 14px; background:#ebe8f5; border-radius:30px; color:#655287; font-size:12px; white-space:nowrap}
 .setup { background:white; border:1px solid #e5e1ed; border-radius:14px; padding:20px 22px}
 .filebar { display:flex; align-items:center; gap:14px; margin-bottom:16px}
@@ -80,7 +76,6 @@ footer button { font-size:11px}
 #imagearea { height:540px}
 .extracted #content { height:440px}
 .primary { margin-left:0}
-h1 { font-size:24px}
 }
 
 
@@ -108,72 +103,21 @@ tr:nth-child(even) { background:#faf8fc}
 #content:focus-visible,button:focus-visible { outline:2px solid #7953a8; outline-offset:2px}
 
 
-.guide { margin: 0 0 16px; padding: 12px 18px; border-radius: 12px; background: #ebe8f5; color: #423557; }
-.guide summary { cursor: pointer; font-weight: 600; }
-.guide section { max-width: 820px; line-height: 1.8; padding: 0 8px 10px; }
-.guide li { margin: 6px 0; }
-.guide h2 { margin: 20px 0 5px; font-size: 16px; }
-.guide p { margin: 4px 0 12px; }
-.guide code { background: #fff; padding: 2px 5px; border-radius: 4px; }
-.guide th, .guide td { border-color: #d2cae2; font-size: 13px; }
-.guide table { background: white; }
-body.manual .setup, body.manual .review, body.manual footer { display: none; }
-body.manual .guide { margin: 0 auto; max-width: 880px; }
-body.manual header { max-width: 920px; margin: 10px auto 24px; }
 @media(max-width:660px) {
   .filebar { flex-wrap: wrap; }
   .nav { flex-wrap: wrap; }
-  .guide { padding: 14px 8px; }
-  .guide section { padding: 0; }
 }
 .tabs button {padding-inline:9px}
+#pageErrors {color:#823911; background:#fff4df; padding:10px 14px; margin:10px 0 0; border-radius:8px; font-size:13px}
 </style>
 </head>
 <body>
-<!-- 2　使い方と操作画面 -->
-<main>
-<header>
-<div>
-<p class="eyebrow">LOCAL DOCUMENT READER</p>
-<h1>文字も、表も、グラフも。</h1>
-<p class="subtitle">PDFの本文・表・グラフを読み取り、原文と結果を左右に並べて確認できます。</p></div><span class="local">● このPC内で処理</span></header>
-<details id="guide" class="guide">
-<summary>使い方と、5つのファイルの読み方</summary>
-<section>
-<h2>はじめに</h2>
-<p>ZIPを「すべて展開」し、Windowsで <code>start.cmd</code> をダブルクリックします。
-Python 3.10以上が必要です。不足している部品は初回にインターネットから取得します。</p>
-<ol>
-<li>「PDFを選ぶ」で200 MB以内のPDFを選びます。</li>
-<li>対象ページに <code>1</code> や <code>1-3,5</code> を指定し、「読み取り開始」を押します。全体を読む場合は「全ページ」を押してから開始します。</li>
-<li>原文と結果を並べて確認します。白書のPDF 215ページ（紙面202ページ）なら、グラフ欄で「目的」の「業務効率化・生産性向上」と「69.6」の対応を確認できます。</li>
-<li>「まとめて保存」で結果一式を取得できます。終了時は「アプリを終了」を押してください。</li>
-</ol>
-<h2>5ファイルの役割</h2>
-<table>
-<tr><th>ファイル</th><th>何をするか</th></tr>
-<tr><td>start.cmd</td><td>アプリの起動。普段はこのファイルを開きます。</td></tr>
-<tr><td>app.py</td><td>起動に必要な部品を確認し、画面の操作を読み取り処理につなぎます。</td></tr>
-<tr><td>pdf_reader.py</td><td>本文・見出し・出典を整理し、図表と合わせて保存します。第2章の extract_pdf から処理の流れを追えます。</td></tr>
-<tr><td>images.py</td><td>画像の文字認識、罫線表、グラフ、任意のローカル画像AIを担当します。</td></tr>
-<tr><td>index.html</td><td>操作画面とこの説明書です。直接開くと説明だけを読めます。</td></tr>
-</table>
-<h2>読み取り結果の見方</h2>
-<p>OCRは画像の中の文字を読み取る機能です。自動設定では、本文の文字数や画像の大きさに関係なく、ページに見えている埋め込み画像をすべて読みます。文字も画像も取り出せない場合はページ全体を読みます。線や図形で描かれた図が読めない場合は、そのページだけを指定して「全ページを画像として読む」を試してください。</p>
-<p>表は罫線から行と列を判定します。画像の表だけを読む場合は「表」にチェックを入れます。印字のある円グラフや、列をまたいで項目名を共有する横棒にも対応しています。縦書きの見出しは、右の列から順に上から下へ読みます。単純な棒グラフは印字値を読み、白書15ページのような四半期の複合図では図形と目盛りから概算値を求めます。結合セル、複数系列のグラフ、OCRの小数点などは原文と照合してください。判定できない値は空欄になります。</p>
-<p>複雑な図を読む画像AIは任意です。Ollamaを導入したPCでは、展開先でPowerShellを開き <code>.\start.cmd --setup-vision</code> を実行すると、画像モデルを追加できます。約1.9 GBのダウンロード後に再起動してモデルを選びます。画像AIの推論精度は未検証です。</p>
-<h2>どこに保存されるか</h2>
-<p>選んだPDFのコピーを <code>input</code>、結果を <code>output</code> 内の日時付きフォルダーに保存します。これらはアプリ終了後も残ります。同じPDFを選んで「前回の結果を開く」を押すと、保存済みの直近の結果を再表示できます。以前の版で作った結果も、日時付きフォルダーをそのままこちらの <code>output</code> にコピーすれば開けます。</p>
-<p>本文は extracted.txt、表は tables.csv、グラフは charts.csv に入ります。pages.jsonl は1行に1ページ分の本文や図表、出典、警告を記録し、次の文書分割に使えます。処理の件数やエラーは summary.json で確認できます。</p>
-<h2>コードを読むときの手掛かり</h2>
-<p>画面の操作は app.py の do_POST から pdf_reader.py の extract_pdf に渡ります。1ページのデータを入れる record に、enrich_page が図表やOCR結果を加えます。画像の文字認識は images.py の read_image、表は extract_image_tables、棒の印字値は extract_bar_charts、四半期の複合図は quarterly_charts です。</p>
-<p>bbox は位置を示す「左、上、右、下」の数値です。PDFの左上を基準にしています。None は不明や未取得を表し、数値の0とは区別します。verified が false の項目は原文確認前の候補です。</p>
-<p>コマンド操作の例　<code>python -B -m pdf_reader document.pdf --pages 215 --ocr auto</code></p>
-</section>
-</details>
+<!-- 2　操作画面 -->
+<main aria-label="PDF読み取り">
 <section class="setup" aria-label="読み取り設定">
 <div class="filebar">
 <label class="choose">PDFを選ぶ<input type="file" id="file" accept=".pdf,application/pdf"></label><span id="filename">ファイル未選択</span>
+<span class="local">● このPC内で処理</span>
 <button id="previous" class="subtle" disabled>前回の結果を開く</button></div>
 <div class="controls">
 <label>対象ページ<input id="pages" value="all" placeholder="例: 1-10,95-97"></label>
@@ -181,16 +125,11 @@ Python 3.10以上が必要です。不足している部品は初回にインタ
 <label>余白の扱い<select id="profile">
 <option value="standard">標準</option>
 <option value="whitepaper">ものづくり白書用</option></select></label>
-<label>画像内の文字（OCR）<select id="ocr">
-<option value="auto">埋め込み画像をすべて読む（自動）</option>
-<option value="tables">画像の表だけを読む</option>
-<option value="always">全ページを画像として読む</option>
-<option value="off">使わない</option></select></label>
 <label class="check"><input type="checkbox" id="tables" checked>表</label>
 <label class="check"><input type="checkbox" id="charts" checked>グラフ</label>
 <button id="start" class="primary" disabled>読み取り開始</button>
 <button id="cancel" class="subtle" disabled>中止</button></div>
-<p class="hint">ページ番号はPDFビューア上の番号です。最初は1ページで試せます。白書309ページの表は「画像の表だけを読む」と「表」を選択してください。白書の15ページでは折れ線と積み上げ棒の概算値、162ページでは人数と割合、215ページでは棒の印字値を確認できます。</p>
+<p class="hint">表紙を1ページ目として指定します。画像内の文字は自動で読み取ります。</p>
 <details class="advanced"><summary>複雑な図・グラフを画像AIで読む（任意）</summary>
 <label>このPCにある画像対応モデル<select id="vision">
 <option value="">使わない</option></select></label>
@@ -199,6 +138,7 @@ Python 3.10以上が必要です。不足している部品は初回にインタ
 <div class="progressrow"><progress id="progress" value="0" max="1"></progress><span id="status" role="status">PDFを選んで、読み取りを開始してください。</span></div>
 </section>
 <div id="error" role="alert" hidden></div>
+<p id="pageErrors" role="status" hidden></p>
 <section id="metrics" class="metrics" hidden>
 <div><strong id="count">—</strong><span>処理したページ</span></div>
 <div><strong id="chars">—</strong><span>抽出した文字</span></div>
@@ -310,10 +250,20 @@ function updateStatus(data) {
   info = data;
   $("filename").textContent = data.source_name || "ファイル未選択";
   $("status").textContent = data.message;
+  // 読み取りが完了しても、画像や表の処理に失敗したページがあれば見落とさないようにする。
+  const errors = data.summary?.pages_with_processing_errors || [];
+  const notice = $("pageErrors");
+  notice.hidden = errors.length === 0;
+  if (errors.length) {
+    const numbers = errors.slice(0, 10).join("、");
+    const rest = errors.length > 10 ? " ほか" : "";
+    notice.textContent = "処理エラーがあるページは " + errors.length + " 件です。PDF " +
+      numbers + " ページ" + rest + "の「情報」で詳細を確認してください。";
+  }
   $("progress").max = data.total || 1;
   $("progress").value = data.done;
   const running = data.status === "running";
-  for (const id of ["file", "pages", "profile", "tables", "ocr", "charts", "vision", "start", "all", "previous", "quit"]) $(id).disabled = running;
+  for (const id of ["file", "pages", "profile", "tables", "charts", "vision", "start", "all", "previous", "quit"]) $(id).disabled = running;
   $("start").disabled = running || !data.has_pdf;
   $("previous").disabled = running || !data.has_pdf;
   $("cancel").disabled = !running;
@@ -361,20 +311,19 @@ async function poll() {
 // 画像を処理した件数と、文字を検出できた件数を区別して伝えます。
 function describeOcr(page) {
   const results = page.ocr_results || [];
-  const mode = page.ocr_mode;
-  if (mode === "off") return "OCRを使わずに読み取りました。";
+  // 以前の版で保存した結果を、自動OCRで読み取った結果と混同しないようにする。
+  const automatic = page.ocr_mode === "auto";
   if (page.warnings?.includes("ocr_unavailable")) return "日本語OCRが利用できません。画面上部の案内を確認してください。";
   if (!results.length) {
     if (page.errors?.length) return "画像の処理を確認してください。\n" + page.errors.join("\n");
-    if (mode === "tables") return "画像の表だけを読む設定です。OCRを実行した表はありません。";
-    if (mode === "auto" && page.ocr_candidates === 0) return "読み取る埋め込み画像がありません。PDFの文字は「本文」で確認できます。";
-    return page.ocr_text || "保存されたOCR結果がありません。";
+    if (automatic && page.ocr_candidates === 0) return "読み取る埋め込み画像がありません。PDFの文字は「本文」で確認できます。";
+    return page.ocr_text || "保存されたOCR結果がありません。原本を選び、再度読み取ってください。";
   }
   const count = results.filter(r => r.words?.length || r.text?.trim()).length;
-  const whole = mode === "always" || mode === "auto" && !page.image_regions?.length;
-  const label = whole ? "ページ全体" : "画像";
+  const whole = automatic && !page.image_regions?.length;
+  const label = automatic ? (whole ? "ページ全体" : "画像") : "保存済みの範囲";
   const report = [label + "をOCRで処理した件数　" + results.length + "件　／　文字を検出した件数　" + count + "件"];
-  if (mode === "auto" && results.length < page.ocr_candidates) report.push("処理できなかった範囲があります。「情報」で詳細を確認してください。");
+  if (automatic && results.length < page.ocr_candidates) report.push("処理できなかった範囲があります。「情報」で詳細を確認してください。");
   if (page.ocr_duplicates) report.push("同じ位置で重複した " + page.ocr_duplicates + " 行を省きました。");
   if (page.ocr_text) report.push("誤読の可能性があります。数字や項目名は原文と照合してください。", "", page.ocr_text);else if (!count) report.push("文字は検出されませんでした。");
   return report.join("\n");
@@ -615,16 +564,11 @@ $("file").addEventListener("change", async e => {
 });
 $("start").addEventListener("click", async () => {
   error("");
-  if ($("ocr").value === "tables" && !$("tables").checked) {
-    error("画像の表を読み取るには「表」にチェックを入れてください。");
-    return;
-  }
   try {
     updateStatus(await post("/api/start", {
       pages: $("pages").value,
       profile: $("profile").value,
       tables: $("tables").checked,
-      ocr: $("ocr").value,
       charts: $("charts").checked,
       vision_model: $("vision").value
     }));
@@ -712,13 +656,11 @@ async function environment() {
   }
 }
 
-// 直接ダブルクリックした場合は、通信を始めず説明書だけを表示します。
+// HTMLファイルを直接開いたときは、操作できないボタンを表示しない。
 if (location.protocol === "file:" || !token) {
-  document.body.classList.add("manual");
-  $("guide").open = true;
-  document.querySelector("h1").textContent = "PDF読み取りの使い方";
-  document.querySelector(".subtitle").textContent = "読み取りを始めるには、同じフォルダーの start.cmd を開いてください。";
-  document.querySelector(".local").textContent = "説明書";
+  const note = document.createElement("p");
+  note.textContent = "同じフォルダーの start.cmd を開いて起動してください。";
+  document.querySelector("main").replaceChildren(note);
 } else {
   poll();
   environment();
