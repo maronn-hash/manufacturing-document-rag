@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="734" viewBox="0 0 960 734" role="img" aria-labelledby="title desc" lang="ja">
+  <title id="title">PDFの1ページを読み取る流れ</title>
+  <desc id="desc">PDFから文字と図形の位置を取得します。自動設定では文字が40文字未満ならページ全体、それ以外は条件に合う画像だけをOCRで読みます。位置を照合し、本文や見出し、表の行と列、グラフの項目と値を整理して、出典と一緒に保存します。</desc>
+  <style>
+    text { font: 20px "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Meiryo", sans-serif; text-anchor: middle; fill: #1f3449 }
+    .heading { font-size: 23px; font-weight: 700; fill: #18558d }
+    .query .heading { fill: #0c695f }
+    .panel { fill: #eff6ff; stroke: #afcbee; stroke-width: 1.5 }
+    .query .panel { fill: #ecf8f6; stroke: #a3d6cb }
+    .step { fill: #fff; stroke: #7299c1; stroke-width: 1.6 }
+    .query .step { stroke: #589e93 }
+    .arrow { stroke: #53687c; stroke-width: 2.3; stroke-linejoin: round; fill: none; marker-end: url(#tip) }
+    .tip { fill: #53687c }
+    .branch { font-size: 18px; font-weight: 700 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fa }
+      .heading { fill: #aad2ff }
+      .query .heading { fill: #8ce4d2 }
+      .panel { fill: #162637; stroke: #405e7d }
+      .query .panel { fill: #102d2d; stroke: #35665e }
+      .step { fill: #1c3248; stroke: #7faddc }
+      .query .step { fill: #193b3a; stroke: #68b5a8 }
+      .arrow { stroke: #b1c4d5 }
+      .tip { fill: #b1c4d5 }
+    }
+  </style>
+  <defs>
+    <marker id="tip" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="tip" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <g>
+    <rect class="step" x="302" y="6" width="356" height="56" rx="6"/>
+    <text x="480" y="41" class="">PDFと対象ページを選ぶ</text>
+    <path class="arrow" d="M480 63V82H200V101"/>
+    <path class="arrow" d="M480 63V82H686V101"/>
+    <rect class="panel" x="8" y="104" width="384" height="280" rx="16"/>
+    <text x="200" y="144" class="heading">PDFの文字と図形</text>
+    <rect class="step" x="28" y="166" width="344" height="84" rx="6"/>
+    <text x="200" y="201.5" class="">一文字ずつ、位置と大きさを</text>
+    <text x="200" y="228.5" class="">記録する</text>
+    <rect class="step" x="28" y="278" width="344" height="84" rx="6"/>
+    <text x="200" y="313.5" class="">表の罫線やグラフの棒・線の</text>
+    <text x="200" y="340.5" class="">位置や色を記録する</text>
+  </g>
+  <g class="query">
+    <rect class="panel" x="420" y="104" width="532" height="280" rx="16"/>
+    <text x="686" y="144" class="heading">画像の文字（OCRの自動設定）</text>
+    <rect class="step" x="444" y="166" width="484" height="64" rx="6"/>
+    <text x="686" y="205" class="">PDFから直接読める文字は何文字か</text>
+    <path class="arrow" d="M686 231V242H560V275"/>
+    <path class="arrow" d="M686 231V242H812V275"/>
+    <text x="624" y="266" class="branch">40文字未満</text>
+    <text x="876" y="266" class="branch">40文字以上</text>
+    <rect class="step" x="440" y="278" width="240" height="84" rx="6"/>
+    <text x="560" y="313.5" class="">ページ全体を</text>
+    <text x="560" y="340.5" class="">画像として読む</text>
+    <rect class="step" x="692" y="278" width="240" height="84" rx="6"/>
+    <text x="812" y="313.5" class="">大きな画像があれば</text>
+    <text x="812" y="340.5" class="">その中の文字を読む</text>
+  </g>
+  <path class="arrow" d="M200 385V407H480V428"/>
+  <path d="M686 385V407H480" class="arrow" style="marker-end:none"/>
+  <rect class="step" x="257" y="431" width="446" height="56" rx="6"/>
+    <text x="480" y="466" class="">読み取った文字と図形の位置を照合する</text>
+  <path class="arrow" d="M480 488V510H158V531"/>
+  <path class="arrow" d="M480 488V531"/>
+  <path class="arrow" d="M480 488V510H802V531"/>
+  <g class="query">
+    <rect class="step" x="8" y="534" width="300" height="84" rx="6"/>
+    <text x="158" y="569.5" class="branch">本文と見出し</text>
+    <text x="158" y="596.5" class="">文字の大きさと間隔で分ける</text>
+    <rect class="step" x="330" y="534" width="300" height="84" rx="6"/>
+    <text x="480" y="569.5" class="branch">表</text>
+    <text x="480" y="596.5" class="">罫線を基に行と列を決める</text>
+    <rect class="step" x="652" y="534" width="300" height="84" rx="6"/>
+    <text x="802" y="569.5" class="branch">グラフ</text>
+    <text x="802" y="596.5" class="">項目名と数値を対応付ける</text>
+  </g>
+  <path d="M158 619V641H802V619" class="arrow" style="marker-end:none"/>
+  <path class="arrow" d="M480 619V661"/>
+  <rect class="step" x="177" y="664" width="606" height="62" rx="6"/>
+    <text x="480" y="702" class="">出典と注意点を付けて保存し、原文と並べて確認する</text>
+</svg>
