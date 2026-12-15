@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="734" viewBox="0 0 960 734" role="img" aria-labelledby="title desc" lang="ja">
   <title id="title">PDFの1ページを読み取る流れ</title>
-  <desc id="desc">PDFから文字と図形の位置を取得します。自動設定では文字が40文字未満ならページ全体、それ以外は条件に合う画像だけをOCRで読みます。位置を照合し、本文や見出し、表の行と列、グラフの項目と値を整理して、出典と一緒に保存します。</desc>
+  <desc id="desc">① 読み取るページを選び、② PDFの文字と図形、③ 画像内の文字を読み取ります。④ 位置を照合し、⑤ 本文と見出し、⑥ 表、⑦ グラフを整理します。⑧ 出典を付けて保存し、原文と見比べます。</desc>
   <style>
     text { font: 20px "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Meiryo", sans-serif; text-anchor: middle; fill: #1f3449 }
     .heading { font-size: 23px; font-weight: 700; fill: #18558d }
@@ -31,13 +31,13 @@
   </defs>
   <g>
     <rect class="step" x="302" y="6" width="356" height="56" rx="6"/>
-    <text x="480" y="41" class="">PDFと対象ページを選ぶ</text>
+    <text x="480" y="41" class="">① PDFと対象ページを選ぶ</text>
     <path class="arrow" d="M480 63V82H200V101"/>
     <path class="arrow" d="M480 63V82H686V101"/>
     <rect class="panel" x="8" y="104" width="384" height="280" rx="16"/>
-    <text x="200" y="144" class="heading">PDFの文字と図形</text>
+    <text x="200" y="144" class="heading">② PDFの文字と図形</text>
     <rect class="step" x="28" y="166" width="344" height="84" rx="6"/>
-    <text x="200" y="201.5" class="">一文字ずつ、位置と大きさを</text>
+    <text x="200" y="201.5" class="">文字の位置と大きさを</text>
     <text x="200" y="228.5" class="">記録する</text>
     <rect class="step" x="28" y="278" width="344" height="84" rx="6"/>
     <text x="200" y="313.5" class="">表の罫線やグラフの棒・線の</text>
@@ -45,7 +45,7 @@
   </g>
   <g class="query">
     <rect class="panel" x="420" y="104" width="532" height="280" rx="16"/>
-    <text x="686" y="144" class="heading">画像の文字（OCRの自動設定）</text>
+    <text x="686" y="144" class="heading">③ 画像の文字（OCRの自動設定）</text>
     <rect class="step" x="444" y="166" width="484" height="64" rx="6"/>
     <text x="686" y="205" class="">PDFから直接読める文字は何文字か</text>
     <path class="arrow" d="M686 231V242H560V275"/>
@@ -62,23 +62,23 @@
   <path class="arrow" d="M200 385V407H480V428"/>
   <path d="M686 385V407H480" class="arrow" style="marker-end:none"/>
   <rect class="step" x="257" y="431" width="446" height="56" rx="6"/>
-    <text x="480" y="466" class="">読み取った文字と図形の位置を照合する</text>
+    <text x="480" y="466" class="">④ 文字と図形の位置を照合する</text>
   <path class="arrow" d="M480 488V510H158V531"/>
   <path class="arrow" d="M480 488V531"/>
   <path class="arrow" d="M480 488V510H802V531"/>
   <g class="query">
     <rect class="step" x="8" y="534" width="300" height="84" rx="6"/>
-    <text x="158" y="569.5" class="branch">本文と見出し</text>
-    <text x="158" y="596.5" class="">文字の大きさと間隔で分ける</text>
+    <text x="158" y="569.5" class="branch">⑤ 本文と見出し</text>
+    <text x="158" y="596.5" class="">文字の大きさや間隔で分ける</text>
     <rect class="step" x="330" y="534" width="300" height="84" rx="6"/>
-    <text x="480" y="569.5" class="branch">表</text>
+    <text x="480" y="569.5" class="branch">⑥ 表</text>
     <text x="480" y="596.5" class="">罫線を基に行と列を決める</text>
     <rect class="step" x="652" y="534" width="300" height="84" rx="6"/>
-    <text x="802" y="569.5" class="branch">グラフ</text>
+    <text x="802" y="569.5" class="branch">⑦ グラフ</text>
     <text x="802" y="596.5" class="">項目名と数値を対応付ける</text>
   </g>
   <path d="M158 619V641H802V619" class="arrow" style="marker-end:none"/>
   <path class="arrow" d="M480 619V661"/>
   <rect class="step" x="177" y="664" width="606" height="62" rx="6"/>
-    <text x="480" y="702" class="">出典と注意点を付けて保存し、原文と並べて確認する</text>
+    <text x="480" y="702" class="">⑧ 出典を付けて保存し、原文と見比べる</text>
 </svg>
