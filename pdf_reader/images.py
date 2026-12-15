@@ -1198,6 +1198,56 @@ def printed_chart(title, kind, items, series=None, samples=()):
     }
 
 
+def donut_money(words, bounds):
+    """図に印字された金額の単位と中央の総額を読む。内訳の合計で総額を補わない。
+
+    図の左上の「（兆円）」と、中央の「総額」「555.9兆円」のような組を探す。
+    図の外にある別の表や本文の単位は使わない。
+    """
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    cx, cy = center(bounds)
+    currency = r"(?:兆|千億|百億|十億|億|千万|百万|万|千)?(?:円|ドル|ユーロ)"
+    units = {}
+    middle = []
+    for word in words:
+        x, y = center(word["bbox"])
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", word["text"]))
+        if left - width * .25 <= x <= right + width * .25 and top - height * .2 <= y <= top + height * .12:
+            label = re.fullmatch(r"\((?:単位:)?(" + currency + r")\)", text)
+            if label:
+                units[label[1]] = word["bbox"]
+        if abs(x - cx) <= width * .16 and abs(y - cy) <= height * .16:
+            middle.append((text, word))
+
+    totals = []
+    for label, heading in middle:
+        if label not in ("総額", "合計", "総計"):
+            continue
+        hx, hy = center(heading["bbox"])
+        line_height = heading["bbox"][3] - heading["bbox"][1]
+        for text, word in middle:
+            x, y = center(word["bbox"])
+            if abs(x - hx) > line_height or not 0 < y - hy < line_height * 2.5:
+                continue
+            match = re.fullmatch(r"(\d+(?:,\d{3})*(?:\.\d+)?)(" + currency + r")?", text)
+            if match:
+                totals.append({
+                    "label": label, "printed_value": word["text"], "value": number(match[1]),
+                    "unit": match[2], "label_bbox": heading["bbox"], "value_bbox": word["bbox"],
+                    "value_source": "pdf_text", "verified": False,
+                })
+
+    total = totals[0] if len(totals) == 1 else None
+    unit = next(iter(units)) if len(units) == 1 else None
+    if total:
+        # 内訳と総額で単位が違うときは、それぞれの印字を尊重する。
+        total["unit"] = total["unit"] or unit
+        if not units:
+            unit = total["unit"]
+    return unit, units.get(unit), total if total and total["unit"] else None
+
+
 def donut_percentages(page, words, titles, lines):
     """円の各区画で「項目・金額・割合」が縦に並ぶ形式を読む。角度で補わない。"""
     for title in titles:
@@ -1219,6 +1269,7 @@ def donut_percentages(page, words, titles, lines):
                   and number(w["text"]) is not None]
         if len(values) < 3 or abs(sum(float(number(w["text"])) for w in values) - 100) > .5:
             continue
+        unit, unit_box, total = donut_money(words, [left, y0, right, y1])
         items = []
         for value in values:
             x, y = center(value["bbox"])
@@ -1229,7 +1280,14 @@ def donut_percentages(page, words, titles, lines):
             if (len(above) < 2 or number(above[0]["text"]) is None
                     or not re.search(r"[ぁ-龯]", above[1]["text"])):
                 break
-            items.append(printed_item(above[1], value))
+            # 「項目名 → 金額 → 割合」の縦の並びを一組で保存する。
+            item = printed_item(above[1], value)
+            amount = above[0]
+            if unit and not amount["text"].endswith(("％", "%")):
+                item["amount"] = number(amount["text"])
+                item["amount_printed"] = amount["text"]
+                item["amount_bbox"] = amount["bbox"]
+            items.append(item)
         if len({it["label"] for it in items}) != len(values):
             continue
         # 年は図を紹介する直前の本文に一つだけ明記された場合に限る。
@@ -1237,7 +1295,10 @@ def donut_percentages(page, words, titles, lines):
         years = set(re.findall(r"\d{4}年(?:度)?", intro))
         year = next(iter(years)) if len(years) == 1 and "時点" in intro else None
         chart = printed_chart(title["text"], "donut", items, year)
-        # 金額や総額は原文のまま別途検索できるようにする。
+        chart["amount_unit"] = unit
+        chart["amount_unit_bbox"] = unit_box
+        chart["total"] = total
+        # 数字の丸めで合計がずれるため、中央の総額は内訳から再計算しない。
         chart["keep_original"] = True
         yield chart
 

@@ -88,6 +88,12 @@ footer button { font-size:11px}
 table { border-collapse:collapse; width:100%; font-size:12px}
 th,td { border:1px solid #ddd5e8; padding:9px 10px; white-space:pre-wrap; min-width:70px; text-align:left; line-height:1.65}
 th { background:#eee8f7}
+.donut .tablewrap { margin-bottom:10px }
+.donut table { font-size:13px; font-variant-numeric:tabular-nums }
+.donut :is(th,td):not(:first-child) { text-align:right; white-space:nowrap }
+.donut-total { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:10px 14px; margin-bottom:12px; background:#f3effa; color:#503879; border-left:3px solid #7855ad; border-radius:5px }
+.donut-total strong { font-size:18px; font-variant-numeric:tabular-nums }
+.donut-note { color:#696173; font-size:12px; line-height:1.6 }
 .quarters .tablewrap {margin-top:10px; max-height:340px; overflow:auto}
 .quarters table {border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums}
 .quarters :is(th,td) {text-align:right; white-space:nowrap; min-width:52px; padding:7px 9px; border-width:0 1px 1px 0}
@@ -427,6 +433,44 @@ function showEstimates(chart) {
 }
 
 // 表・グラフ・画像AIの結果を、人が照合しやすい表にして表示します。
+// 円グラフは同じ項目の金額と割合を横に並べる。総額には中央の印字を使う。
+function showDonut(chart) {
+  const panel = document.createElement("div");
+  panel.className = "donut";
+  $("content").append(panel);
+  const total = chart.total;
+  if (total) {
+    const band = document.createElement("div");
+    band.className = "donut-total";
+    band.textContent = total.label;
+    const amount = document.createElement("strong");
+    amount.textContent = total.value + total.unit;
+    band.append(amount);
+    panel.append(band);
+  }
+
+  const unit = chart.amount_unit;
+  const rows = chart.items.map(item => {
+    const cells = [item.label];
+    if (unit) cells.push(item.amount_printed ? item.amount_printed + unit : null);
+    cells.push(item.printed_value);
+    return cells;
+  });
+  grid(rows, unit ? ["項目", "金額", "構成比"] : ["項目", "構成比"], panel);
+
+  if (!Object.hasOwn(chart, "amount_unit")) {
+    paragraph("以前の読み取り結果です。金額と総額を確認するには、このページを再度読み取ってください。");
+  } else if (total && unit === total.unit && chart.items.every(item => item.amount != null)) {
+    const sum = chart.items.reduce((n, item) => n + Number(item.amount), 0);
+    if (Math.abs(sum - Number(total.value)) > 0.000001) {
+      const note = document.createElement("p");
+      note.className = "donut-note";
+      note.textContent = "内訳の合計と総額には差があります。総額は図の中央に印字された値です。";
+      panel.append(note);
+    }
+  }
+}
+
 function renderStructured() {
   $("content").replaceChildren();
   $("content").scrollTop = 0;
@@ -451,6 +495,10 @@ function renderStructured() {
       const shape = c.chart_type === "line" ? "折れ線" : c.chart_type === "donut" ? "円グラフ" : "棒";
       paragraph([shape, axis, c.series, ...(c.sample_size_text || []), c.source === "ocr" ? "画像OCR" : "PDF内の文字", c.status === "partial" ? "一部未読" : "要確認"].filter(Boolean).join(" · "));
       if (c.unit_review) paragraph("単位を特定できない値があります。原文の凡例や軸の単位を確認してください。");
+      if (c.chart_type === "donut") {
+        showDonut(c);
+        return;
+      }
       const people = {
         "百人": 100,
         "千人": 1000,

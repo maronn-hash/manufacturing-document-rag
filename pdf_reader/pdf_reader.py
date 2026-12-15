@@ -56,7 +56,7 @@ from images import (
 # ============================================================
 
 
-SCHEMA_VERSION = "2.4"
+SCHEMA_VERSION = "2.5"
 OCR_RENDER_SCALE = 2.7  # 細かい文字を読むため、PDFを拡大して画像化。
 # 同じ側の余白に3ページ以上現れる文字列を、繰り返しの候補にする。
 MIN_MARGIN_PAGES = 3
@@ -75,7 +75,7 @@ WARNING_LABELS = {
     "ocr_unavailable": "日本語OCRが利用できません。Windowsの日本語言語機能を確認してください。",
     "ocr_failed": "画像の文字認識で問題が発生しました。取得済みの本文は保存しています。",
     "ocr_review": "画像から文字を認識しました。数字・固有名詞・読み順は原文と照合してください。",
-    "chart_review": "棒グラフの項目と印字値を抽出しました。未読の値は空欄です。原文で確認してください。",
+    "chart_review": "グラフの項目と印字値を抽出しました。未読の値は空欄です。原文で確認してください。",
     "chart_estimate": "折れ線と積み上げ棒は、目盛りと図形から求めた概算です。引用前に元の統計を確認してください。",
     "chart_unresolved": "図の見出しがありますが、数値を取り出せませんでした。原文や画像AIの結果を確認してください。",
     "vision_review": "ローカル画像AIの読み取り結果です。誤読や推測が含まれ得るため、別欄に保存しています。",
@@ -1060,6 +1060,8 @@ def build_summary(document, records, options, ocr_config, started) -> dict:
         "charts": sum(len(r["charts"]) for r in records),
         "chart_values": sum(
             sum(i["value"] is not None for i in c["items"])
+                + sum(i.get("amount") is not None for i in c["items"])
+                + int(c.get("total") is not None)
             for r in records
             for c in r["charts"]
         ),
@@ -1118,6 +1120,8 @@ def write_csv_exports(run, records):
                 "verified",
                 "estimated_value",
                 "chart_type",
+                "amount",
+                "amount_unit",
             ]
         )
         for r in records:
@@ -1139,9 +1143,20 @@ def write_csv_exports(run, records):
                                 False,
                                 item.get("estimated_value"),
                                 item.get("kind", chart.get("chart_type")),
+                                item.get("amount_printed"),
+                                chart.get("amount_unit") if item.get("amount") is not None else None,
                             ],
                         )
                     )
+                # 総額は内訳の割合と区別し、独立した行に記録する。
+                total = chart.get("total")
+                if total:
+                    writer.writerow(map(safe, [
+                        r["pdf_page"], r["printed_page"], n, chart.get("title"),
+                        chart.get("series"), total["label"], None, None,
+                        total["value_source"], False, None, chart["chart_type"],
+                        total["value"], total["unit"],
+                    ]))
     with (run / "tables.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
