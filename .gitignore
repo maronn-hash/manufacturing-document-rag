@@ -1,0 +1,9 @@
+# 選択した資料、抽出結果、ローカルの実行環境
+/pdf_reader/input/
+/pdf_reader/output/
+/pdf_reader/sample_output/
+/pdf_reader/.venv/
+__pycache__/
+*.py[cod]
+*.pdf
+*.zip
