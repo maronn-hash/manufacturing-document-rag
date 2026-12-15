@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="734" viewBox="0 0 960 734" role="img" aria-labelledby="title desc" lang="ja">
   <title id="title">PDFの1ページを読み取る流れ</title>
-  <desc id="desc">① 読み取るページを選び、② PDFの文字と図形、③ 画像内の文字を読み取ります。④ 位置を照合し、⑤ 本文と見出し、⑥ 表、⑦ グラフを整理します。⑧ 出典を付けて保存し、原文と見比べます。</desc>
+  <desc id="desc">① 読み取るページを選び、② PDFの文字と図形、③ 埋め込み画像をすべて読み取ります。文字も画像も取り出せない場合はページ全体にOCRを使います。④ 位置を照合し、⑤ 本文と見出し、⑥ 表、⑦ グラフを整理します。⑧ 出典を付けて保存し、原文と見比べます。</desc>
   <style>
     text { font: 20px "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Meiryo", sans-serif; text-anchor: middle; fill: #1f3449 }
     .heading { font-size: 23px; font-weight: 700; fill: #18558d }
@@ -46,18 +46,12 @@
   <g class="query">
     <rect class="panel" x="420" y="104" width="532" height="280" rx="16"/>
     <text x="686" y="144" class="heading">③ 画像の文字（OCRの自動設定）</text>
-    <rect class="step" x="444" y="166" width="484" height="64" rx="6"/>
-    <text x="686" y="205" class="">PDFから直接読める文字は何文字か</text>
-    <path class="arrow" d="M686 231V242H560V275"/>
-    <path class="arrow" d="M686 231V242H812V275"/>
-    <text x="624" y="266" class="branch">40文字未満</text>
-    <text x="876" y="266" class="branch">40文字以上</text>
-    <rect class="step" x="440" y="278" width="240" height="84" rx="6"/>
-    <text x="560" y="313.5" class="">ページ全体を</text>
-    <text x="560" y="340.5" class="">画像として読む</text>
-    <rect class="step" x="692" y="278" width="240" height="84" rx="6"/>
-    <text x="812" y="313.5" class="">大きな画像があれば</text>
-    <text x="812" y="340.5" class="">その中の文字を読む</text>
+    <rect class="step" x="440" y="166" width="492" height="60" rx="6"/>
+    <text x="686" y="203"><tspan class="branch">画像がある</tspan>　すべての画像の文字を読む</text>
+    <rect class="step" x="440" y="234" width="492" height="60" rx="6"/>
+    <text x="686" y="271"><tspan class="branch">文字だけがある</tspan>　②の結果を使う</text>
+    <rect class="step" x="440" y="302" width="492" height="60" rx="6"/>
+    <text x="686" y="339"><tspan class="branch">文字も画像も取れない</tspan>　ページ全体を読む</text>
   </g>
   <path class="arrow" d="M200 385V407H480V428"/>
   <path d="M686 385V407H480" class="arrow" style="marker-end:none"/>
