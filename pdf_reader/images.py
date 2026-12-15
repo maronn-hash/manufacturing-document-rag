@@ -1,16 +1,25 @@
-"""画像・表・グラフの読み取り。
+"""画像の文字、表、グラフを読み取る。
 
-1 画像化     render_page        PDFの1ページを画像に変える
-2 文字認識   read_image         画像の文字と位置を読み取る
-3 表         extract_image_tables    罫線と文字位置からセルを復元する
-4 グラフ     extract_bar_charts      棒と印字値を対応付ける
-  複合図     quarterly_charts        目盛りと図形から四半期の値を概算する
-5 画像AI     analyze            導入済みの画像モデルを使う場合のみ実行する
-6 Windows    WINDOWS_OCR        Windows標準の日本語OCRを呼び出すコード
+【全体の流れ】
+    ページの内容に合わせて、pdf_reader.py が次の処理を呼び分ける。
 
-どのページを読むかは pdf_reader.py が決めます。ここでは受け取った画像などを処理します。
+    PDFに残っている文字・図形 → native_charts で棒や折れ線と数値を対応付ける
+    画像として貼られた表       → read_image で文字を読み、extract_image_tables でマスに戻す
+    画像として貼られたグラフ   → 棒の候補とOCRで読んだ文字の位置を照合する
+
+【このコードで使う用語】
+    OCR       画像から文字とその位置を読み取る処理。
+    罫線      表のマスを区切る線。文字がないマスの位置も分かる。
+    凡例      色や記号が何を示すかを説明する部分。
+    系列      一つの項目について並べた値。例として、人数と割合は別の系列。
+    印字値    図に書かれた数字。位置や目盛りを使って項目との対応を確かめる。
+    概算値    目盛りと図形の高さから計算したおおよその値。
+
+【白書を使って処理を追う例】
+    309ページの「131職種」は第3章、15ページの実質GDPは第5章、
+    162ページの女性研究者数と割合は第6章を参照する。
+    画像AI（第8章）は任意。通常の文字認識や図形の計算だけでも実行できる。
 """
-
 from contextlib import contextmanager
 import base64
 import csv
@@ -30,7 +39,10 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 
-# ── 1　PDFページの画像化 ────────────────────────────────
+# ============================================================
+# 1. PDFのページを画像にする
+# ============================================================
+
 
 PDFIUM_LOCK = threading.RLock()
 
@@ -54,8 +66,13 @@ def render_page(source: Path, page_number: int, scale=2.5):
             document.close()
 
 
-# ── 2　画像内の文字認識（OCR） ────────────────────────────────
+# ============================================================
+# 2. OCRで画像から文字と位置を読み取る
+# ============================================================
 
+
+# まず ocr_status で利用可能な認識方法を確認し、read_image で1枚ずつ読む。
+# Windowsの認識器は1冊の間使い回し、画像ごとの起動待ちを減らす。
 def _windows(request, timeout=90):
     """Windows OCRに設定を渡し、結果の辞書を受け取ります。
     認識対象のデータは標準入力で渡し、実行するコードには混ぜません。"""
@@ -104,6 +121,7 @@ def ocr_session(config):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as process:
         def request(data):
+            """実行中のWindows OCRへ1件送り、同じ画像の結果を受け取る。"""
             if process.poll() is not None:
                 # 前の画像で認識器が停止した場合も、次の画像は個別に試す。
                 return _windows(data)
@@ -343,8 +361,13 @@ def prepare_ocr_image(image):
     return Image.fromarray(rgb)
 
 
-# ── 3　罫線付きの表 ────────────────────────────────
+# ============================================================
+# 3. 表の罫線から行と列を復元する
+# ============================================================
 
+
+# 例　「A社、空欄、350万円」の文字だけを詰めると、350万円が左にずれる。
+# 先に罫線でマスを作り、文字の中心が入ったマスだけに値を入れる。
 def clusters(values, gap=3):
     """近接した座標をまとめ、太い罫線を1本の代表座標として扱います。"""
     groups = []
@@ -361,15 +384,16 @@ def image_grid(image):
     import numpy as np
     dark = np.asarray(image.convert("L")) < 175
     def rails(mask, threshold):
+        """連続する線の位置をまとめて罫線を数える。"""
         groups = np.flatnonzero(mask.mean(axis=1) >= threshold).tolist()
         # 塗りつぶされたタイトル帯は罫線に数えない。
         return [i for i in clusters(groups) if
-                sum(abs(i-j)<=6 for j in groups) <= 6]
+                sum(abs(i - j) <= 6 for j in groups) <= 6]
     rows = rails(dark, .73)
-    if not 4 <= len(rows) <= 100 or rows[-1]-rows[0] < image.height*.45:
+    if not 4 <= len(rows) <= 100 or rows[-1] - rows[0] < image.height * .45:
         return
     cols = rails(dark[rows[0]:rows[-1]].T, .43)
-    if 3 <= len(cols) <= 30 and cols[-1]-cols[0] > image.width*.72:
+    if 3 <= len(cols) <= 30 and cols[-1] - cols[0] > image.width * .72:
         return rows, cols, dark
 
 
@@ -378,11 +402,11 @@ def read_grid(grid, words):
     rows, cols, dark = grid
     cells = []
     for top, bottom in zip(rows, rows[1:]):
-        row = [None]*(len(cols)-1)
-        borders = [0] + [i for i,x in enumerate(cols[1:-1],1)
-                         if dark[top+1:bottom, max(x-2,0):x+3].any(axis=1).mean()>.55]
-        borders.append(len(cols)-1)
-        for i,j in zip(borders,borders[1:]):
+        row = [None] * (len(cols) - 1)
+        borders = [0] + [i for i, x in enumerate(cols[1:-1], 1)
+                         if dark[top + 1:bottom, max(x - 2, 0):x + 3].any(axis=1).mean() > .55]
+        borders.append(len(cols) - 1)
+        for i, j in zip(borders, borders[1:]):
             selected = [w for w in words if cols[i] <= center(w["bbox"])[0] < cols[j]
                         and top <= center(w["bbox"])[1] < bottom]
             row[i] = join_words(selected) or None
@@ -391,21 +415,21 @@ def read_grid(grid, words):
         return
     # 一番上の結合見出しと、欄内の注釈を短い列名から分ける。
     names = []
-    for x0,x1 in zip(cols,cols[1:]):
+    for x0, x1 in zip(cols, cols[1:]):
         first = [w for w in words if x0 <= center(w["bbox"])[0] < x1
                  and rows[0] <= center(w["bbox"])[1] < rows[1]]
         lines = join_words(first).splitlines()
-        names.append(next((line for line in lines if line and not line.startswith(("※","注"))),None))
+        names.append(next((line for line in lines if line and not line.startswith(("※", "注"))), None))
     # 共通見出しの下に部分的な横罫線があれば、その下の列名を優先。
-    for y in clusters((dark[rows[0]+5:rows[1]-5].mean(axis=1)>.35).nonzero()[0].tolist()):
-        y += rows[0]+5
-        for j,(x0,x1) in enumerate(zip(cols,cols[1:])):
-            if dark[y,x0:x1].mean()>.75:
+    for y in clusters((dark[rows[0] + 5:rows[1] - 5].mean(axis=1) > .35).nonzero()[0].tolist()):
+        y += rows[0] + 5
+        for j, (x0, x1) in enumerate(zip(cols, cols[1:])):
+            if dark[y, x0:x1].mean() > .75:
                 lower = join_words([w for w in words if x0 <= center(w["bbox"])[0] < x1
                                     and y <= center(w["bbox"])[1] < rows[1]])
                 if lower:
                     names[j] = lower.splitlines()[0]
-    return {"bbox":[cols[0],rows[0],cols[-1],rows[-1]], "rows":[names, *cells[1:]],
+    return {"bbox":[cols[0], rows[0], cols[-1], rows[-1]], "rows":[names, *cells[1:]],
             "column_names":names, "method":"image_grid_and_ocr", "verified":False,
             "notes":["OCRで取得。結合セル、列名、数字は原文と照合してください。"]}
 
@@ -480,7 +504,10 @@ def extract_image_tables(image, words):
     return tables
 
 
-# ── 4　棒グラフと印字値の対応付け ────────────────────────────────
+# ============================================================
+# 4. 棒と印字された数値を対応付ける
+# ============================================================
+
 
 def number(text):
     """全角数字・カンマ・％表記を整理し、数値の文字列を返します。
@@ -732,22 +759,25 @@ def extract_bar_charts(rectangles, words, width, height, titles=(), origin="pdf_
             # グラフの近くに単位が複数ある場合は、左右の軸を確認するまで保留。
             unit_names = {u for text in units for u in re.findall(
                 r"[（(]([百千万億兆]*[人社円件倍年]|[％%])[）)]", text)}
-            if len(unit_names)==1:
+            if len(unit_names) == 1:
                 unit = unit_names.pop()
-                if series in ("（"+unit+"）", "("+unit+")"):
+                if series in ("（" + unit + "）", "(" + unit + ")"):
                     chart["series"] = None
             else:
                 unit = None
             for item in items:
                 printed = item.get("printed_value") or ""
-                item["unit"] = "％" if printed.endswith(("％","%")) else unit
+                item["unit"] = "％" if printed.endswith(("％", "%")) else unit
             chart["unit_review"] = any(not it["unit"] for it in items)
             charts.append(chart)
     return charts
 
 
+# ============================================================
+# 5. 積み上げ棒と折れ線の高さから四半期の値を概算する
+# ============================================================
 
-# ── 4.1　四半期の折れ線と、正負に分かれた積み上げ棒 ────────────────
+
 # 図の値が印字されていないため、この処理で返す数値はすべて「概算」です。
 # 図番号やページ番号には依存せず、枠、等間隔の目盛り、年、凡例を確認します。
 
@@ -803,11 +833,11 @@ def _periods(frame, words, context):
         return
     periods = []
     for i, (x, text) in enumerate(labels):
-        if not str(first+i).endswith(text) or abs(x - left - (i+.5)*year_width) > 2:
+        if not str(first + i).endswith(text) or abs(x - left - (i + .5) * year_width) > 2:
             return
         for q in range(4):
-            center = left + (i + (q+.5)/4) * year_width
-            periods.append((center, f"{first+i}年{q*3+1}〜{q*3+3}月期"))
+            center = left + (i + (q + .5) / 4) * year_width
+            periods.append((center, f"{first + i}年{q * 3 + 1}〜{q * 3 + 3}月期"))
     return periods
 
 
@@ -851,7 +881,7 @@ def _line_points(page, frame, color, centers):
         return
     heights = []
     for i, (a, b) in enumerate(segments):
-        if abs(a[0] - centers[i]) > .4 or abs(b[0] - centers[i+1]) > .4:
+        if abs(a[0] - centers[i]) > .4 or abs(b[0] - centers[i + 1]) > .4:
             return
         # PDFの描画時にごく小さな座標のずれが生じます。
         if heights and abs(a[1] - heights[-1]) > .1:
@@ -898,14 +928,14 @@ def _stack_parts(page, frame, colors, centers, zero):
             top, bottom = bar["top"], bar["bottom"]
             if top < zero - .1 and bottom > zero + .1:
                 return
-            sign = 1 if bottom <= zero + .1 else -1
-            sides[sign].append(sorted([abs(top-zero), abs(bottom-zero)]))
+            sign = 1 if bottom <= zero + .1 else - 1
+            sides[sign].append(sorted([abs(top - zero), abs(bottom - zero)]))
             row[name] = (sign * bar["height"], top, bottom)
         # 隙間や重なりがあれば、色を取り違えている可能性があります。
         for blocks in sides.values():
             edge = 0
             for start, end in sorted(blocks):
-                if abs(start-edge) > .15:
+                if abs(start - edge) > .15:
                     return
                 edge = end
         if not row:
@@ -917,8 +947,8 @@ def _stack_parts(page, frame, colors, centers, zero):
 def quarterly_charts(page, words, titles):
     """前期比と寄与度を同じ目盛りで示す図を、四半期ごとの表に変換します。"""
     for frame in page.rects:
-        if not (frame["stroke"] and frame["width"] > page.width*.45
-                and frame["height"] > page.height*.15):
+        if not (frame["stroke"] and frame["width"] > page.width * .45
+                and frame["height"] > page.height * .15):
             continue
         captions = [t for t in titles if 0 < frame["top"] - t["bbox"][3] < 80
                     and "寄与度" in t["text"] and "前期比" in t["text"]]
@@ -944,8 +974,8 @@ def quarterly_charts(page, words, titles):
         for (x, label), y, parts in zip(periods, points, stacks):
             for series in [name, *colors.values()]:
                 is_line = series == name
-                data = (zero-y, y, y) if is_line else parts.get(series)
-                estimate = round(data[0]/scale, 1) if data else None
+                data = (zero - y, y, y) if is_line else parts.get(series)
+                estimate = round(data[0] / scale, 1) if data else None
                 items.append({
                     "label": label, "series": series, "kind": "line" if is_line else "stack",
                     "unit": "％" if is_line else "％ポイント",
@@ -964,23 +994,34 @@ def quarterly_charts(page, words, titles):
         }
 
 
+# ============================================================
+# 6. 左右で目盛りが異なるグラフを読む
+# ============================================================
+
+
+# 例　白書の162ページで人数と割合を混同しないため、棒と折れ線を別々に調べる。
+# 一方の軸で8割以上の値が印字と合い、もう一方では2割以下の場合だけ採用する。
+MIN_AXIS_MATCH = 0.8
+MAX_OTHER_AXIS_MATCH = 0.2
+
+
 def axis_scale(words, axis, baseline, left_side):
     """軸のすぐ外のゼロと複数の目盛りから、1単位の高さを調べる。"""
     ticks = []
     for w in words:
         x, y = center(w["bbox"])
-        distance = axis-x if left_side else x-axis
+        distance = axis - x if left_side else x - axis
         value = number(w["text"])
-        if 0 < distance < 26 and y <= baseline+4 and value is not None:
+        if 0 < distance < 26 and y <= baseline + 4 and value is not None:
             ticks.append((float(value), y))
-    if not any(v == 0 and abs(y-baseline)<4 for v,y in ticks):
+    if not any(v == 0 and abs(y - baseline) < 4 for v, y in ticks):
         return
-    zero = next(y for v,y in ticks if v==0 and abs(y-baseline)<4)
-    ratios = [(zero-y)/v for v,y in ticks if v>0 and zero-y>10]
+    zero = next(y for v, y in ticks if v == 0 and abs(y - baseline) < 4)
+    ratios = [(zero - y) / v for v, y in ticks if v > 0 and zero - y > 10]
     if len(ratios) < 2:
         return
     ratio = statistics.median(ratios)
-    if all(abs(r/ratio-1)<.08 for r in ratios):
+    if all(abs(r / ratio - 1) < .08 for r in ratios):
         return ratio
 
 
@@ -988,18 +1029,18 @@ def printed_at(chars, x, top, spacing, baseline, scale):
     """隣の年と連結した数字を1字ずつ分離。図の高さは照合にだけ使う。"""
     rows = defaultdict(list)
     for c in chars:
-        if (abs((c["x0"]+c["x1"])/2-x) < spacing/2
-                and -1 <= top-c["bottom"] <= 9):
+        if (abs((c["x0"] + c["x1"]) / 2 - x) < spacing / 2
+                and -1 <= top - c["bottom"] <= 9):
             rows[round(c["top"], 1)].append(c)
     matches = []
     for row in rows.values():
-        text = "".join(c["text"] for c in sorted(row,key=lambda c:c["x0"]))
+        text = "".join(c["text"] for c in sorted(row, key=lambda c:c["x0"]))
         if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", text):
             continue
-        if abs(float(number(text))*scale - (baseline-top)) <= 3:
-            matches.append((text,[min(c["x0"] for c in row),min(c["top"] for c in row),
-                                  max(c["x1"] for c in row),max(c["bottom"] for c in row)]))
-    return matches[0] if len(matches)==1 else (None,None)
+        if abs(float(number(text)) * scale - (baseline - top)) <= 3:
+            matches.append((text, [min(c["x0"] for c in row), min(c["top"] for c in row),
+                                  max(c["x1"] for c in row), max(c["bottom"] for c in row)]))
+    return matches[0] if len(matches) == 1 else (None, None)
 
 
 def dual_series(page, chart, words, rects):
@@ -1008,100 +1049,153 @@ def dual_series(page, chart, words, rects):
         return
     bars = [item["bar_bbox"] for item in chart["items"]]
     xs = [center(b)[0] for b in bars]
-    spacing = statistics.median(b-a for a,b in zip(xs,xs[1:]))
+    spacing = statistics.median(b - a for a, b in zip(xs, xs[1:]))
     baseline = bars[0][3]
     top = min(b[1] for b in bars)
-    left, right = xs[0]-spacing/2, xs[-1]+spacing/2
+    left, right = xs[0] - spacing / 2, xs[-1] + spacing / 2
     units = {}
     unit_tops = []
     for word in words:
-        x,y = center(word["bbox"])
+        x, y = center(word["bbox"])
         unit = re.fullmatch(r"[（(]([^()（）\d]{1,6})[）)]", word["text"])
-        if unit and top-85 < y < top and min(abs(x-left), abs(x-right)) < 32:
+        if unit and top - 85 < y < top and min(abs(x - left), abs(x - right)) < 32:
             unit_tops.append(word["bbox"][1])
-            units["left" if x < (left+right)/2 else "right"] = unit[1]
+            units["left" if x < (left + right) / 2 else "right"] = unit[1]
     if len(set(units.values())) != 2:
         return
     # 目盛りを確認できない図に、片方の単位だけを一律に付けない。
     chart.update(unit_text=list(units.values()), unit_review=True)
     for item in chart["items"]:
         item["unit"] = None
-    nearby = [w for w in words if top-85 < center(w["bbox"])[1] <= baseline+5]
+    nearby = [w for w in words if top - 85 < center(w["bbox"])[1] <= baseline + 5]
     scales = [axis_scale(nearby, left, baseline, True), axis_scale(nearby, right, baseline, False)]
     if not all(scales):
         return
-    years = [w for w in words if baseline <= w["bbox"][1] <= baseline+15
+    years = [w for w in words if baseline <= w["bbox"][1] <= baseline + 15
              and re.fullmatch(r"\d{4}", w["text"]) and left < center(w["bbox"])[0] < right]
     years.sort(key=lambda w: center(w["bbox"])[0])
-    if len(years)!=len(xs) or any(abs(center(w["bbox"])[0]-x)>spacing*.3 for w,x in zip(years,xs)):
+    if len(years) != len(xs) or any(abs(center(w["bbox"])[0] - x) > spacing * .3 for w, x in zip(years, xs)):
         return
-    marks = [r for r in rects if 1 <= r["bbox"][2]-r["bbox"][0] <= 5
-             and 1 <= r["bbox"][3]-r["bbox"][1] <= 5
-             and top-85 < center(r["bbox"])[1] < baseline and left < center(r["bbox"])[0] < right]
+    marks = [r for r in rects if 1 <= r["bbox"][2] - r["bbox"][0] <= 5
+             and 1 <= r["bbox"][3] - r["bbox"][1] <= 5
+             and top - 85 < center(r["bbox"])[1] < baseline and left < center(r["bbox"])[0] < right]
     marks.sort(key=lambda r: center(r["bbox"])[0])
-    if len(marks)!=len(xs) or any(abs(center(r["bbox"])[0]-x)>1 for r,x in zip(marks,xs)):
+    if len(marks) != len(xs) or any(abs(center(r["bbox"])[0] - x) > 1 for r, x in zip(marks, xs)):
         return
     bar_colors = {str(r["color"]) for r in rects if r["bbox"] in bars}
     line_colors = {str(r["color"]) for r in marks}
-    if len(bar_colors)!=1 or len(line_colors)!=1 or bar_colors == line_colors:
+    if len(bar_colors) != 1 or len(line_colors) != 1 or bar_colors == line_colors:
         return
-    # 挿絵の色と同じ凡例のすぐ右の文字を系列名にする。
+    # 図形の色と同じ凡例のすぐ右の文字を系列名にする。
     def legend(colors):
+        """凡例の色から、棒または折れ線が表す項目名を探す。"""
         for r in rects:
             b = r["bbox"]
-            if str(r["color"]) in colors and baseline+10 < b[1] < baseline+55:
-                choices = [w for w in words if 0 <= w["bbox"][0]-b[2] <= 12
-                           and abs(center(w["bbox"])[1]-center(b)[1]) < 4]
-                if len(choices)==1:
+            if str(r["color"]) in colors and baseline + 10 < b[1] < baseline + 55:
+                choices = [w for w in words if 0 <= w["bbox"][0] - b[2] <= 12
+                           and abs(center(w["bbox"])[1] - center(b)[1]) < 4]
+                if len(choices) == 1:
                     return choices[0]["text"]
-    names = [legend(bar_colors),legend(line_colors)]
-    if not all(names) or names[0]==names[1]:
+    names = [legend(bar_colors), legend(line_colors)]
+    if not all(names) or names[0] == names[1]:
         return
-    chars = [c for c in page.chars if top-85 < c["top"] < baseline]
+    chars = [c for c in page.chars if top - 85 < c["top"] < baseline]
     result = []
-    for kind, name, heights in zip(["vertical_bar","line"], names,
-                                   [[b[1] for b in bars],[center(r["bbox"])[1] for r in marks]]):
-        # 比較する軸を左右入れ替え、印字と目盛りが一致する方を選ぶ。
-        alternatives = [[printed_at(chars,x,y,spacing,baseline,scale) for x,y in zip(xs,heights)]
-                        for scale in scales]
-        counts = [sum(v is not None for v,_ in values) for values in alternatives]
-        if max(counts)<len(xs)*.8 or min(counts)>len(xs)*.2:
+    series = [
+        ("vertical_bar", names[0], [bar[1] for bar in bars]),
+        ("line", names[1], [center(mark["bbox"])[1] for mark in marks]),
+    ]
+    for kind, name, heights in series:
+        # 左軸と右軸の両方を試し、印字された数字と高さが一致する回数を比べる。
+        alternatives = [
+            [printed_at(chars, x, y, spacing, baseline, scale) for x, y in zip(xs, heights)]
+            for scale in scales
+        ]
+        counts = [sum(value is not None for value, _ in values) for values in alternatives]
+        if max(counts) < len(xs) * MIN_AXIS_MATCH or min(counts) > len(xs) * MAX_OTHER_AXIS_MATCH:
             return
+
         axis = counts.index(max(counts))
-        unit = units[("left","right")[axis]]
+        side = ("left", "right")[axis]
+        unit = units[side]
         items = []
-        for i,(value,box) in enumerate(alternatives[axis]):
-            items.append({"label":years[i]["text"], "label_bboxes":[years[i]["bbox"]],
-                          "series":name, "printed_value":value, "value":number(value) if value else None,
-                          "unit":unit, "value_bbox":box, "value_source":"pdf_text" if value else None,
-                          "verified":False, ("bar_bbox" if kind=="vertical_bar" else "point_bbox"):
-                          bars[i] if kind=="vertical_bar" else marks[i]["bbox"]})
-        result.append({**chart, "series":name, "chart_type":kind, "items":items,
-                       "unit_review":False, "unit_text":[unit], "axis":("left","right")[axis],
-                       "bbox":[left-36, min(unit_tops), right+36,baseline+33],
-                       "method":"dual_axis_printed_labels",
-                       "notes":["印字と目盛りを照合。判別できなかった値は未読です。"],
-                       "status":"extracted_unverified" if max(counts)==len(xs) else "partial"})
-    if result[0]["axis"]!=result[1]["axis"]:
+        for i, (value, box) in enumerate(alternatives[axis]):
+            item = {
+                "label": years[i]["text"],
+                "label_bboxes": [years[i]["bbox"]],
+                "series": name,
+                "printed_value": value,
+                "value": number(value) if value else None,
+                "unit": unit,
+                "value_bbox": box,
+                "value_source": "pdf_text" if value else None,
+                "verified": False,
+            }
+            if kind == "vertical_bar":
+                item["bar_bbox"] = bars[i]
+            else:
+                item["point_bbox"] = marks[i]["bbox"]
+            items.append(item)
+
+        result.append({
+            **chart,
+            "series": name,
+            "chart_type": kind,
+            "items": items,
+            "unit_review": False,
+            "unit_text": [unit],
+            "axis": side,
+            "bbox": [left - 36, min(unit_tops), right + 36, baseline + 33],
+            "method": "dual_axis_printed_labels",
+            "notes": ["印字と目盛りを照合。判別できなかった値は未読です。"],
+            "status": "extracted_unverified" if max(counts) == len(xs) else "partial",
+        })
+
+    # 両方が同じ軸に対応した場合は、この方式での読み取りを見送る。
+    if result[0]["axis"] != result[1]["axis"]:
         return result
+
+
+# ============================================================
+# 7. 円グラフ・国別の棒グラフ・複数列の横棒グラフを読む
+# ============================================================
 
 
 def printed_item(label, word, bar=None):
     """図形から値を推測せず、項目と同じ場所の印字を証拠として残す。"""
-    return {"label": label["text"], "label_bboxes": [label["bbox"]],
-            "bar_bbox": bar, "value_bbox": word["bbox"], "value_source": "pdf_text",
-            "printed_value": word["text"], "value": number(word["text"]),
-            "unit": "％", "verified": False}
+    return {
+        "label": label["text"],
+        "label_bboxes": [label["bbox"]],
+        "bar_bbox": bar,
+        "value_bbox": word["bbox"],
+        "value_source": "pdf_text",
+        "printed_value": word["text"],
+        "value": number(word["text"]),
+        "unit": "％",
+        "verified": False,
+    }
 
 
 def printed_chart(title, kind, items, series=None, samples=()):
-    boxes = [b for item in items for b in item["label_bboxes"] +
-             [item["value_bbox"], item["bar_bbox"]] if b]
-    return {"title": title, "series": series, "chart_type": kind, "items": items,
-            "unit_text": ["（％）"], "sample_size_text": list(samples),
-            "source": "pdf_text", "method": "aligned_printed_values",
-            "verified": False, "status": "extracted_unverified",
-            "bbox": [fn(b[i] for b in boxes) for i, fn in enumerate((min,min,max,max))]}
+    """項目と数値を一つの図にまとめ、原文で確認できるように図全体の範囲を残す。"""
+    boxes = []
+    for item in items:
+        candidates = item["label_bboxes"] + [item["value_bbox"], item["bar_bbox"]]
+        boxes.extend(box for box in candidates if box)
+
+    return {
+        "title": title,
+        "series": series,
+        "chart_type": kind,
+        "items": items,
+        "unit_text": ["（％）"],
+        "sample_size_text": list(samples),
+        "source": "pdf_text",
+        "method": "aligned_printed_values",
+        "verified": False,
+        "status": "extracted_unverified",
+        "bbox": [fn(box[i] for box in boxes) for i, fn in enumerate((min, min, max, max))],
+    }
 
 
 def donut_percentages(page, words, titles, lines):
@@ -1117,31 +1211,31 @@ def donut_percentages(page, words, titles, lines):
             continue
         left, right = min(c["x0"] for c in parts), max(c["x1"] for c in parts)
         y0, y1 = min(c["top"] for c in parts), max(c["bottom"] for c in parts)
-        if not .85 < (right-left)/(y1-y0) < 1.15:
+        if not .85 < (right - left) / (y1 - y0) < 1.15:
             continue
         inside = [w for w in words if left < center(w["bbox"])[0] < right
                   and y0 < center(w["bbox"])[1] < y1]
-        values = [w for w in inside if w["text"].endswith(("％","%"))
+        values = [w for w in inside if w["text"].endswith(("％", "%"))
                   and number(w["text"]) is not None]
-        if len(values) < 3 or abs(sum(float(number(w["text"])) for w in values)-100) > .5:
+        if len(values) < 3 or abs(sum(float(number(w["text"])) for w in values) - 100) > .5:
             continue
         items = []
         for value in values:
             x, y = center(value["bbox"])
-            height = value["bbox"][3]-value["bbox"][1]
-            above = sorted((w for w in inside if abs(center(w["bbox"])[0]-x) < height*.65
-                            and 0 < y-center(w["bbox"])[1] < height*3.3),
+            height = value["bbox"][3] - value["bbox"][1]
+            above = sorted((w for w in inside if abs(center(w["bbox"])[0] - x) < height * .65
+                            and 0 < y - center(w["bbox"])[1] < height * 3.3),
                            key=lambda w:-w["bbox"][1])
-            if (len(above)<2 or number(above[0]["text"]) is None
-                    or not re.search(r"[ぁ-龯]",above[1]["text"])):
+            if (len(above) < 2 or number(above[0]["text"]) is None
+                    or not re.search(r"[ぁ-龯]", above[1]["text"])):
                 break
             items.append(printed_item(above[1], value))
         if len({it["label"] for it in items}) != len(values):
             continue
         # 年は図を紹介する直前の本文に一つだけ明記された場合に限る。
-        intro = "".join(l["text"] for l in lines if top-95 < l["bbox"][1] < title["bbox"][1])
+        intro = "".join(l["text"] for l in lines if top - 95 < l["bbox"][1] < title["bbox"][1])
         years = set(re.findall(r"\d{4}年(?:度)?", intro))
-        year = next(iter(years)) if len(years)==1 and "時点" in intro else None
+        year = next(iter(years)) if len(years) == 1 and "時点" in intro else None
         chart = printed_chart(title["text"], "donut", items, year)
         # 金額や総額は原文のまま別途検索できるようにする。
         chart["keep_original"] = True
@@ -1150,85 +1244,85 @@ def donut_percentages(page, words, titles, lines):
 
 def category_bars(rects, words, titles, lines):
     """国などの項目を横軸に持つ縦棒。棒の内側にある数字と強調色にも対応。"""
-    for group in _groups(rects,"vertical",max_width=90):
+    for group in _groups(rects, "vertical", max_width=90):
         bars = sorted((r["bbox"] for r in group["rectangles"]), key=lambda b:b[0])
         base = group["anchor"]
-        if min(b[2]-b[0] for b in bars) <= 45 or any(a[2]>=b[0] for a,b in zip(bars,bars[1:])):
+        if min(b[2] - b[0] for b in bars) <= 45 or any(a[2] >= b[0] for a, b in zip(bars, bars[1:])):
             continue
         left, top = bars[0][0], min(b[1] for b in bars)
-        prior = [t for t in titles if 0 < top-t["bbox"][3] < 100]
-        if not prior or not any(w["text"] in ("（％）","(%)") and left-70<w["bbox"][0]<left
-                                and top-65 < w["bbox"][1] < top for w in words):
+        prior = [t for t in titles if 0 < top - t["bbox"][3] < 100]
+        if not prior or not any(w["text"] in ("（％）", "(%)") and left - 70 < w["bbox"][0] < left
+                                and top - 65 < w["bbox"][1] < top for w in words):
             continue
-        notes = "".join(l["text"] for l in lines if base+18 < l["bbox"][1] < base+95)
+        notes = "".join(l["text"] for l in lines if base + 18 < l["bbox"][1] < base + 95)
         items, ratios = [], []
         for b in bars:
             x = center(b)[0]
-            aligned = [w for w in words if abs(center(w["bbox"])[0]-x)<(b[2]-b[0])*.45]
-            labels = [w for w in aligned if base <= w["bbox"][1]<base+16
-                      and re.search(r"[ぁ-龯]",w["text"])]
-            vals = [w for w in aligned if b[1]-20 < center(w["bbox"])[1] < min(b[1]+25,base)
+            aligned = [w for w in words if abs(center(w["bbox"])[0] - x) < (b[2] - b[0]) * .45]
+            labels = [w for w in aligned if base <= w["bbox"][1] < base + 16
+                      and re.search(r"[ぁ-龯]", w["text"])]
+            vals = [w for w in aligned if b[1] - 20 < center(w["bbox"])[1] < min(b[1] + 25, base)
                     and number(w["text"]) is not None]
-            if len(labels)!=1 or len(vals)!=1:
+            if len(labels) != 1 or len(vals) != 1:
                 break
-            item = printed_item(labels[0],vals[0],b)
+            item = printed_item(labels[0], vals[0], b)
             if not 0 < float(item["value"]) <= 100:
                 break
-            ratios.append((base-b[1])/float(item["value"]))
+            ratios.append((base - b[1]) / float(item["value"]))
             # 国名が列挙された出典にも対応し、別の国の年を引き継がない。
-            year = re.search(r"(?:^|[（(、])"+re.escape(item["label"])+
+            year = re.search(r"(?:^|[（(、])" + re.escape(item["label"]) +
                              r"(?:、[ァ-龯ー]+)*[：:]\s*(\d{4}年)時点", notes)
             if year:
                 item["period"] = year[1]
-                item["label"] += "（"+year[1]+"）"
+                item["label"] += "（" + year[1] + "）"
             items.append(item)
-        if len(items)==len(bars) and max(ratios)/min(ratios)<1.06:
-            yield printed_chart(prior[-1]["text"],"vertical_bar",items)
+        if len(items) == len(bars) and max(ratios) / min(ratios) < 1.06:
+            yield printed_chart(prior[-1]["text"], "vertical_bar", items)
 
 
 def shared_row_charts(rects, words, titles):
     """複数の横棒が左端の項目名を共有する場合、列ごとの見出しと母数を読む。"""
-    samples = [w for w in words if re.fullmatch(r"[（(][nN][＝=][\d,]+[）)]",w["text"])]
+    samples = [w for w in words if re.fullmatch(r"[（(][nN][＝=][\d,]+[）)]", w["text"])]
     for title in titles:
         start = title["bbox"][3]
-        headers = sorted((s for s in samples if start < s["bbox"][1] < start+60),
+        headers = sorted((s for s in samples if start < s["bbox"][1] < start + 60),
                          key=lambda w:w["bbox"][0])
-        if len(headers)<3:
+        if len(headers) < 3:
             continue
         xs = [center(s["bbox"])[0] for s in headers]
-        step = statistics.median(b-a for a,b in zip(xs,xs[1:]))
-        if step<20 or any(abs(b-a-step)>step*.08 for a,b in zip(xs,xs[1:])):
+        step = statistics.median(b - a for a, b in zip(xs, xs[1:]))
+        if step < 20 or any(abs(b - a - step) > step * .08 for a, b in zip(xs, xs[1:])):
             continue
         top = max(s["bbox"][3] for s in headers)
         cols = []
-        for x, sample in zip(xs,headers):
-            names = [w for w in words if abs(center(w["bbox"])[0]-x) < step*.32
-                     and 2 < sample["bbox"][1]-w["bbox"][1] < 16]
+        for x, sample in zip(xs, headers):
+            names = [w for w in words if abs(center(w["bbox"])[0] - x) < step * .32
+                     and 2 < sample["bbox"][1] - w["bbox"][1] < 16]
             # 各列の幅の中で棒の開始位置と印字された割合を照合。
-            bars = sorted([r["bbox"] for r in rects if abs(r["bbox"][0]-(x-step/2))<2
-                           and top-1<r["bbox"][1]<top+200 and 2<r["bbox"][3]-r["bbox"][1]<15],
+            bars = sorted([r["bbox"] for r in rects if abs(r["bbox"][0] - (x - step / 2)) < 2
+                           and top - 1 < r["bbox"][1] < top + 200 and 2 < r["bbox"][3] - r["bbox"][1] < 15],
                           key=lambda b:b[1])
-            if len(names)!=1 or len(bars)<3:
+            if len(names) != 1 or len(bars) < 3:
                 break
             items = []
             for b in bars:
                 y = center(b)[1]
-                row = [w for w in words if abs(center(w["bbox"])[1]-y)<(b[3]-b[1])*.53]
-                labels = [w for w in row if w["bbox"][2]<xs[0]-step/2+2
-                          and re.search(r"[ぁ-龯]",w["text"])]
-                vals = [w for w in row if abs(center(w["bbox"])[0]-x)<step/2
-                        and w["text"].endswith(("％","%")) and number(w["text"]) is not None]
-                if len(labels)!=1 or len(vals)!=1:
+                row = [w for w in words if abs(center(w["bbox"])[1] - y) < (b[3] - b[1]) * .53]
+                labels = [w for w in row if w["bbox"][2] < xs[0] - step / 2 + 2
+                          and re.search(r"[ぁ-龯]", w["text"])]
+                vals = [w for w in row if abs(center(w["bbox"])[0] - x) < step / 2
+                        and w["text"].endswith(("％", "%")) and number(w["text"]) is not None]
+                if len(labels) != 1 or len(vals) != 1:
                     break
-                item = printed_item(labels[0],vals[0],b)
-                if abs((b[2]-b[0])-step*float(item["value"])/100)>1.2:
+                item = printed_item(labels[0], vals[0], b)
+                if abs((b[2] - b[0]) - step * float(item["value"]) / 100) > 1.2:
                     break
                 items.append(item)
-            if len(items)!=len(bars):
+            if len(items) != len(bars):
                 break
-            cols.append(printed_chart(title["text"],"horizontal_bar",items,
-                                      names[0]["text"],[sample["text"]]))
-        if len(cols)==len(headers) and len({tuple(i["label"] for i in c["items"]) for c in cols})==1:
+            cols.append(printed_chart(title["text"], "horizontal_bar", items,
+                                      names[0]["text"], [sample["text"]]))
+        if len(cols) == len(headers) and len({tuple(i["label"] for i in c["items"]) for c in cols}) == 1:
             yield from cols
 
 
@@ -1300,12 +1394,17 @@ def raster_bar_rectangles(image):
     ]
 
 
-# ── 5　ローカル画像AIとの接続（任意） ────────────────────────────────
+# ============================================================
+# 8. PC内の画像AIで図の説明を補う（任意）
+# ============================================================
+
 
 BASE = "http://127.0.0.1:11434"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """接続先が別の場所に転送されるのを防ぐ。"""
+
     def redirect_request(self, *args, **kwargs):
         """別のURLへの自動転送を拒否し、外部接続を防ぎます。"""
         raise RuntimeError("外部URLへの転送は許可されていません。")
@@ -1472,7 +1571,10 @@ def analyze(image_path, model, timeout=240):
     return result
 
 
-# ── 6　Windows標準OCRを呼び出すPowerShellコード ────────────────────────────────
+# ============================================================
+# 9. Windows標準の文字認識をPythonから呼ぶ
+# ============================================================
+
 
 WINDOWS_OCR = r"""
 # Pythonから呼ばれる、Windows標準OCRの橋渡し役です。

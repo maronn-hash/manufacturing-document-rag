@@ -154,7 +154,7 @@ Python 3.10以上が必要です。不足している部品は初回にインタ
 <tr><th>ファイル</th><th>何をするか</th></tr>
 <tr><td>start.cmd</td><td>アプリの起動。普段はこのファイルを開きます。</td></tr>
 <tr><td>app.py</td><td>起動に必要な部品を確認し、画面の操作を読み取り処理につなぎます。</td></tr>
-<tr><td>pdf_reader.py</td><td>本文・見出し・出典を整理し、図表と合わせて保存します。処理全体は extract_pdf から読めます。</td></tr>
+<tr><td>pdf_reader.py</td><td>本文・見出し・出典を整理し、図表と合わせて保存します。第2章の extract_pdf から処理の流れを追えます。</td></tr>
 <tr><td>images.py</td><td>画像の文字認識、罫線表、グラフ、任意のローカル画像AIを担当します。</td></tr>
 <tr><td>index.html</td><td>操作画面とこの説明書です。直接開くと説明だけを読めます。</td></tr>
 </table>
@@ -246,32 +246,74 @@ Python 3.10以上が必要です。不足している部品は初回にインタ
 </main>
 <!-- 3　ボタンと画面表示の処理 -->
 <script nonce="__APP_NONCE__">
-// 画面側の係：ボタン操作をPython側へ送り、返ってきた結果を表示します。
-// api/post = 依頼の送信、updateStatus = 進捗、showPage = 原文と結果の表示。
-// 読み取り自体はPython側で実行します。文書の文字はtextContentで表示し、命令として扱いません。
+// 【全体の流れ】
+// PDFを選ぶ → 読み取りを依頼 → 進捗を確認 → ページの原文と結果を並べる。
+// 画面の「読み取り開始」は第6節から app.py の /api/start を呼ぶ。
+// info はアプリ全体の状態、record は表示中の1ページ分の結果。
+// PDFから読み取った文字は textContent で表示し、HTMLとして実行しない。
 "use strict";
+
+// ============================================================
+// 1. 画面で使う情報とボタンの準備
+// ============================================================
+
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
-let info = null, record = null, currentTab = "text", previewURL = null, requestId = 0, lastResult = null, closed = false;
-const error = message => { $("error").textContent = message || ""; $("error").hidden = !message; };
+let info = null,
+  record = null,
+  currentTab = "text",
+  previewURL = null,
+  requestId = 0,
+  lastResult = null,
+  closed = false;
+const error = message => {
+  $("error").textContent = message || "";
+  $("error").hidden = !message;
+};
+
+// ============================================================
+// 2. このPCのPythonプログラムへ依頼を送る
+// ============================================================
+
 // このPCのサーバーへ取得を依頼します。起動時の専用トークンを必ず付けます。
 async function api(path, options = {}) {
-  const response = await fetch(path, {...options, headers:{"X-Reader-Token":token,...options.headers}});
-  if (!response.ok) { const body = await response.json(); throw new Error(body.error || response.statusText); }
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      "X-Reader-Token": token,
+      ...options.headers
+    }
+  });
+  if (!response.ok) {
+    const body = await response.json();
+    throw new Error(body.error || response.statusText);
+  }
   return response;
 }
 // PDFの読み取り開始・中止など、状態を変える依頼を送ります。
-async function post(path, data={}) {
-  return (await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).json();
+async function post(path, data = {}) {
+  return (await api(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data)
+  })).json();
 }
+
+// ============================================================
+// 3. 読み取りの進捗と処理件数を表示する
+// ============================================================
+
 // 受け取った進捗・件数に合わせて、画面表示とボタンの有効・無効を更新します。
 function updateStatus(data) {
   info = data;
   $("filename").textContent = data.source_name || "ファイル未選択";
   $("status").textContent = data.message;
-  $("progress").max = data.total || 1; $("progress").value = data.done;
+  $("progress").max = data.total || 1;
+  $("progress").value = data.done;
   const running = data.status === "running";
-  for (const id of ["file","pages","profile","tables","ocr","charts","vision","start","all","previous","quit"]) $(id).disabled = running;
+  for (const id of ["file", "pages", "profile", "tables", "ocr", "charts", "vision", "start", "all", "previous", "quit"]) $(id).disabled = running;
   $("start").disabled = running || !data.has_pdf;
   $("previous").disabled = running || !data.has_pdf;
   $("cancel").disabled = !running;
@@ -286,10 +328,15 @@ function updateStatus(data) {
     const resultKey = data.summary.created_at + data.summary.processed_pages;
     if (lastResult !== resultKey) {
       lastResult = resultKey;
-      $("page").replaceChildren(...data.pages.map(n=>{const opt=document.createElement("option");opt.value=n;opt.textContent=n;return opt;}));
+      $("page").replaceChildren(...data.pages.map(n => {
+        const opt = document.createElement("option");
+        opt.value = n;
+        opt.textContent = n;
+        return opt;
+      }));
       const first = data.pages[0];
       $("page").value = first;
-      showPage(first).catch(e=>error(e.message));
+      showPage(first).catch(e => error(e.message));
     }
   } else {
     $("metrics").hidden = true;
@@ -299,10 +346,18 @@ function updateStatus(data) {
 // 処理中も進捗を表示できるよう、一定間隔でサーバーに状況を聞きます。
 async function poll() {
   if (closed) return;
-  try { updateStatus(await (await api("/api/status")).json()); }
-  catch (e) { error("接続できません。起動した画面か確認してください。 " + e.message); }
+  try {
+    updateStatus(await (await api("/api/status")).json());
+  } catch (e) {
+    error("接続できません。起動した画面か確認してください。 " + e.message);
+  }
   if (!closed) setTimeout(poll, 900);
 }
+
+// ============================================================
+// 4. 選んだタブに本文・表・グラフ・画像の文字を表示する
+// ============================================================
+
 // 画像を処理した件数と、文字を検出できた件数を区別して伝えます。
 function describeOcr(page) {
   const results = page.ocr_results || [];
@@ -316,13 +371,12 @@ function describeOcr(page) {
     return page.ocr_text || "保存されたOCR結果がありません。";
   }
   const count = results.filter(r => r.words?.length || r.text?.trim()).length;
-  const whole = mode === "always" || (mode === "auto" && !page.image_regions?.length);
+  const whole = mode === "always" || mode === "auto" && !page.image_regions?.length;
   const label = whole ? "ページ全体" : "画像";
   const report = [label + "をOCRで処理した件数　" + results.length + "件　／　文字を検出した件数　" + count + "件"];
   if (mode === "auto" && results.length < page.ocr_candidates) report.push("処理できなかった範囲があります。「情報」で詳細を確認してください。");
   if (page.ocr_duplicates) report.push("同じ位置で重複した " + page.ocr_duplicates + " 行を省きました。");
-  if (page.ocr_text) report.push("誤読の可能性があります。数字や項目名は原文と照合してください。", "", page.ocr_text);
-  else if (!count) report.push("文字は検出されませんでした。");
+  if (page.ocr_text) report.push("誤読の可能性があります。数字や項目名は原文と照合してください。", "", page.ocr_text);else if (!count) report.push("文字は検出されませんでした。");
   return report.join("\n");
 }
 
@@ -331,49 +385,90 @@ function renderTab() {
   if (!record) return;
   let text;
   if (currentTab === "text") text = record.text || "文字を取得できませんでした。原文画像を確認してください。";
-  if (currentTab === "headings") text = "自動判定の候補です。確定した見出しではありません。\n\n" + (record.heading_candidates.map(h=>`[${h.level}] ${h.text}\n判定: ${h.method} / ${h.line_id}`).join("\n\n") || "見出し候補なし");
+  if (currentTab === "headings") text = "自動判定の候補です。確定した見出しではありません。\n\n" + (record.heading_candidates.map(h => `[${h.level}] ${h.text}\n判定: ${h.method} / ${h.line_id}`).join("\n\n") || "見出し候補なし");
   if (currentTab === "ocr") text = describeOcr(record);
   if (currentTab === "excluded") text = record.excluded_text || "分離した文字はありません。";
   if (currentTab === "raw") text = record.raw_text || "文字なし";
-  if (currentTab === "info") {const {text:omitText,raw_text,layout_text,excluded_text,lines,heading_candidates,table_candidates,ocr_results,vision,...metadata}=record;text = JSON.stringify(metadata,null,2);}
-  if (["tables","charts","vision"].includes(currentTab)) {renderStructured();return;}
+  if (currentTab === "info") {
+    const {
+      text: omitText,
+      raw_text,
+      layout_text,
+      excluded_text,
+      lines,
+      heading_candidates,
+      table_candidates,
+      ocr_results,
+      vision,
+      ...metadata
+    } = record;
+    text = JSON.stringify(metadata, null, 2);
+  }
+  if (["tables", "charts", "vision"].includes(currentTab)) {
+    renderStructured();
+    return;
+  }
   $("content").textContent = text;
   $("content").scrollTop = 0;
 }
-function paragraph(text, tag="p") {const e=document.createElement(tag);e.textContent=text;$("content").append(e);return e;}
+function paragraph(text, tag = "p") {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  $("content").append(e);
+  return e;
+}
 // 行と列のデータをHTMLの表として表示します。不明な値はダッシュで示します。
-function grid(rows, headers=null, parent=$("content")) {
-  const wrap=document.createElement("div");wrap.className="tablewrap";
-  const table=document.createElement("table");
-  if(headers){const tr=document.createElement("tr");for(const h of headers){const th=document.createElement("th");th.textContent=h;tr.append(th);}table.append(tr);}
-  for(const row of rows){const tr=document.createElement("tr");for(const value of row){const td=document.createElement("td");td.textContent=value??"—";tr.append(td);}table.append(tr);}
-  wrap.append(table);parent.append(wrap);
+function grid(rows, headers = null, parent = $("content")) {
+  const wrap = document.createElement("div");
+  wrap.className = "tablewrap";
+  const table = document.createElement("table");
+  if (headers) {
+    const tr = document.createElement("tr");
+    for (const h of headers) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      tr.append(th);
+    }
+    table.append(tr);
+  }
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    for (const value of row) {
+      const td = document.createElement("td");
+      td.textContent = value ?? "—";
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  wrap.append(table);
+  parent.append(wrap);
 }
 // 1行を1四半期にまとめ、折れ線と各色の棒を同じ行で比較できるようにします。
 function showEstimates(chart) {
-  const rows = new Map(), series = new Set();
+  const rows = new Map(),
+    series = new Set();
   for (const item of chart.items) {
     series.add(item.series);
     if (!rows.has(item.label)) rows.set(item.label, new Map());
     rows.get(item.label).set(item.series, item.estimated_value);
   }
-  const line = chart.items.find(item=>item.kind==="line");
-  paragraph("概算値 · 折れ線（"+line.series+"）は％、積み上げ棒の寄与度は％ポイントです。図形の位置から小数第1位まで計算しています。引用前に元の統計を確認してください。");
+  const line = chart.items.find(item => item.kind === "line");
+  paragraph("概算値 · 折れ線（" + line.series + "）は％、積み上げ棒の寄与度は％ポイントです。図形の位置から小数第1位まで計算しています。引用前に元の統計を確認してください。");
   const filter = document.createElement("label");
   filter.textContent = "表示する年　";
   const select = document.createElement("select");
-  select.add(new Option("すべての年",""));
-  for(const year of new Set([...rows.keys()].map(t=>t.slice(0,5)))) select.add(new Option(year,year));
+  select.add(new Option("すべての年", ""));
+  for (const year of new Set([...rows.keys()].map(t => t.slice(0, 5)))) select.add(new Option(year, year));
   filter.append(select);
   $("content").append(filter);
   const slot = document.createElement("div");
   slot.className = "quarters";
   $("content").append(slot);
-  function draw(){
+  function draw() {
     const data = [];
     for (const [label, values] of rows) {
-      if(!label.startsWith(select.value)) continue;
-      data.push([label, ...[...series].map(key=>values.get(key)?.toFixed(1) ?? "—")]);
+      if (!label.startsWith(select.value)) continue;
+      data.push([label, ...[...series].map(key => values.get(key)?.toFixed(1) ?? "—")]);
     }
     slot.replaceChildren();
     grid(data, ["四半期", ...series], slot);
@@ -384,43 +479,73 @@ function showEstimates(chart) {
 
 // 表・グラフ・画像AIの結果を、人が照合しやすい表にして表示します。
 function renderStructured() {
-  $("content").replaceChildren();$("content").scrollTop=0;
-  if(currentTab==="tables"){
+  $("content").replaceChildren();
+  $("content").scrollTop = 0;
+  if (currentTab === "tables") {
     paragraph("セルの対応・結合セル・注記を原文で確認してください。空欄は自動で埋めません。");
-    if(!record.table_candidates.length)paragraph("表候補なし。罫線のない表や複雑な表は、画像AIによる補助も利用できます。");
-    record.table_candidates.forEach((t,i)=>{paragraph(`表 ${i+1} · ${t.method==="image_grid_and_ocr"?"画像の罫線とOCR":"PDFの罫線"} · 要確認`,"h3");if(t.vertical_cells?.length)paragraph("縦書きの読み順を整えたセル　"+t.vertical_cells.length+"件");grid(t.rows);});
+    if (!record.table_candidates.length) paragraph("表候補なし。罫線のない表や複雑な表は、画像AIによる補助も利用できます。");
+    record.table_candidates.forEach((t, i) => {
+      paragraph(`表 ${i + 1} · ${t.method === "image_grid_and_ocr" ? "画像の罫線とOCR" : "PDFの罫線"} · 要確認`, "h3");
+      if (t.vertical_cells?.length) paragraph("縦書きの読み順を整えたセル　" + t.vertical_cells.length + "件");
+      grid(t.rows);
+    });
   }
-  if(currentTab==="charts"){
-    if(!record.charts?.length)paragraph("このページで数値を取り出せたグラフはありません。図の原文・画像の文字・画像AIを確認してください。");
-    (record.charts||[]).forEach((c,i)=>{
-      paragraph(c.title||`グラフ ${i+1}`,"h3");
-      if (c.chart_type === "quarterly_line_and_stack") {showEstimates(c); return;}
-      const axis=c.axis==="left"?"左軸":c.axis==="right"?"右軸":"";
-      const shape=c.chart_type==="line"?"折れ線":c.chart_type==="donut"?"円グラフ":"棒";
-      paragraph([shape,axis,c.series,...(c.sample_size_text||[]),c.source==="ocr"?"画像OCR":"PDF内の文字",c.status==="partial"?"一部未読":"要確認"].filter(Boolean).join(" · "));
-      if(c.unit_review)paragraph("単位を特定できない値があります。原文の凡例や軸の単位を確認してください。");
-      const people={"百人":100,"千人":1000,"万人":10000};
-      const convert=c.items.some(r=>Object.hasOwn(people,r.unit));
-      const rows=c.items.map(r=>{
-        const row=[r.label,r.printed_value,r.unit||"要確認"];
-        if(convert)row.push(r.value!=null && Object.hasOwn(people,r.unit)?(Number(r.value)*people[r.unit]).toLocaleString("ja-JP")+"人":null);
+  if (currentTab === "charts") {
+    if (!record.charts?.length) paragraph("このページで数値を取り出せたグラフはありません。図の原文・画像の文字・画像AIを確認してください。");
+    (record.charts || []).forEach((c, i) => {
+      paragraph(c.title || `グラフ ${i + 1}`, "h3");
+      if (c.chart_type === "quarterly_line_and_stack") {
+        showEstimates(c);
+        return;
+      }
+      const axis = c.axis === "left" ? "左軸" : c.axis === "right" ? "右軸" : "";
+      const shape = c.chart_type === "line" ? "折れ線" : c.chart_type === "donut" ? "円グラフ" : "棒";
+      paragraph([shape, axis, c.series, ...(c.sample_size_text || []), c.source === "ocr" ? "画像OCR" : "PDF内の文字", c.status === "partial" ? "一部未読" : "要確認"].filter(Boolean).join(" · "));
+      if (c.unit_review) paragraph("単位を特定できない値があります。原文の凡例や軸の単位を確認してください。");
+      const people = {
+        "百人": 100,
+        "千人": 1000,
+        "万人": 10000
+      };
+      const convert = c.items.some(r => Object.hasOwn(people, r.unit));
+      const rows = c.items.map(r => {
+        const row = [r.label, r.printed_value, r.unit || "要確認"];
+        if (convert) row.push(r.value != null && Object.hasOwn(people, r.unit) ? (Number(r.value) * people[r.unit]).toLocaleString("ja-JP") + "人" : null);
         return row;
       });
-      grid(rows,["項目","印字値","単位",...(convert?["人数に換算"]:[])]);
+      grid(rows, ["項目", "印字値", "単位", ...(convert ? ["人数に換算"] : [])]);
     });
-    (record.figures||[]).forEach(f=>paragraph(`図の見出し: ${f.title}`));
+    (record.figures || []).forEach(f => paragraph(`図の見出し: ${f.title}`));
   }
-  if(currentTab==="vision"){
-    const v=record.vision;
-    if(!v){paragraph("画像AIは使っていません。必要な場合は、読み取り設定からこのPCに保存済みの画像対応モデルを選べます。");return;}
-    if(v.status==="error"){paragraph(v.error);return;}
+  if (currentTab === "vision") {
+    const v = record.vision;
+    if (!v) {
+      paragraph("画像AIは使っていません。必要な場合は、読み取り設定からこのPCに保存済みの画像対応モデルを選べます。");
+      return;
+    }
+    if (v.status === "error") {
+      paragraph(v.error);
+      return;
+    }
     paragraph(`ローカル画像AI: ${v.model} · 誤読や推測が含まれ得るため、原文と照合してください。`);
-    paragraph(v.description||"");
-    (v.charts||[]).forEach(c=>{paragraph(c.title||c.type,"h3");paragraph([c.type,c.unit,c.description].filter(Boolean).join(" · "));grid((c.points||[]).map(p=>[p.series,p.label,p.printed_value]),["系列","項目","印字値"]);});
-    (v.tables||[]).forEach(t=>{paragraph(t.title||"表","h3");grid(t.rows||[]);});
-    (v.uncertainties||[]).forEach(t=>paragraph(`確認事項: ${t}`));
+    paragraph(v.description || "");
+    (v.charts || []).forEach(c => {
+      paragraph(c.title || c.type, "h3");
+      paragraph([c.type, c.unit, c.description].filter(Boolean).join(" · "));
+      grid((c.points || []).map(p => [p.series, p.label, p.printed_value]), ["系列", "項目", "印字値"]);
+    });
+    (v.tables || []).forEach(t => {
+      paragraph(t.title || "表", "h3");
+      grid(t.rows || []);
+    });
+    (v.uncertainties || []).forEach(t => paragraph(`確認事項: ${t}`));
   }
 }
+
+// ============================================================
+// 5. 指定したページの原文と読み取り結果を開く
+// ============================================================
+
 // 指定ページの結果と原文画像を取得します。遅れて届いた古い依頼は表示しません。
 async function showPage(number) {
   if (!number) return;
@@ -431,48 +556,160 @@ async function showPage(number) {
   $("printed").textContent = `紙面 ${record.printed_page ?? "不明"}`;
   $("linecount").textContent = `${record.lines.length}行`;
   renderTab();
-  $("warnings").replaceChildren(...record.warnings.map(w=>{const p=document.createElement("p");p.textContent=info.warning_labels[w]||w;return p;}));
+  $("warnings").replaceChildren(...record.warnings.map(w => {
+    const p = document.createElement("p");
+    p.textContent = info.warning_labels[w] || w;
+    return p;
+  }));
   $("warnings").hidden = !record.warnings.length;
   $("preview").hidden = true;
-  const placeholder=document.querySelector(".empty");placeholder.hidden=false;placeholder.textContent="原文画像を読み込んでいます…";
+  const placeholder = document.querySelector(".empty");
+  placeholder.hidden = false;
+  placeholder.textContent = "原文画像を読み込んでいます…";
   try {
     const blob = await (await api(`/api/preview?page=${number}`)).blob();
     if (id !== requestId) return;
     if (previewURL) URL.revokeObjectURL(previewURL);
-    previewURL=URL.createObjectURL(blob);$("preview").src=previewURL;$("preview").hidden=false;placeholder.hidden=true;
-    $("imagearea").scrollTop=0;
-  } catch (e) {if(id===requestId)placeholder.textContent=e.message;}
+    previewURL = URL.createObjectURL(blob);
+    $("preview").src = previewURL;
+    $("preview").hidden = false;
+    placeholder.hidden = true;
+    $("imagearea").scrollTop = 0;
+  } catch (e) {
+    if (id === requestId) placeholder.textContent = e.message;
+  }
 }
+
+// ============================================================
+// 6. ボタンの操作を受け付ける
+// ============================================================
+
 // ここからは、ファイル選択や各ボタンに処理を割り当てます。
-$("file").addEventListener("change", async e=>{
-  const file=e.target.files[0];if(!file)return;
-  error("");$("status").textContent="このPC内にPDFを読み込んでいます…";
+$("file").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  error("");
+  $("status").textContent = "このPC内にPDFを読み込んでいます…";
   try {
-    const r=await api("/api/upload",{method:"POST",headers:{"Content-Type":"application/pdf","X-File-Name":encodeURIComponent(file.name)},body:file});
-    record=null;lastResult=null;++requestId;
-    $("page").replaceChildren();$("preview").hidden=true;$("warnings").hidden=true;
-    document.querySelector(".empty").hidden=false;document.querySelector(".empty").textContent="読み取りを開始してください。";
-    $("content").textContent="読み取り結果がここに表示されます。";
+    const r = await api("/api/upload", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/pdf",
+        "X-File-Name": encodeURIComponent(file.name)
+      },
+      body: file
+    });
+    record = null;
+    lastResult = null;
+    ++requestId;
+    $("page").replaceChildren();
+    $("preview").hidden = true;
+    $("warnings").hidden = true;
+    document.querySelector(".empty").hidden = false;
+    document.querySelector(".empty").textContent = "読み取りを開始してください。";
+    $("content").textContent = "読み取り結果がここに表示されます。";
     updateStatus(await r.json());
-  }catch(e){error(e.message);}
+  } catch (e) {
+    error(e.message);
+  }
 });
-$("start").addEventListener("click",async()=>{error("");if($("ocr").value==="tables" && !$("tables").checked){error("画像の表を読み取るには「表」にチェックを入れてください。");return;}try{updateStatus(await post("/api/start",{pages:$("pages").value,profile:$("profile").value,tables:$("tables").checked,ocr:$("ocr").value,charts:$("charts").checked,vision_model:$("vision").value}));}catch(e){error(e.message);}});
-$("cancel").addEventListener("click",async()=>{try{updateStatus(await post("/api/cancel"));}catch(e){error(e.message);}});
-$("previous").addEventListener("click",async()=>{error("");try{updateStatus(await post("/api/previous"));}catch(e){error(e.message);}});
-$("all").addEventListener("click",()=>$("pages").value="all");
-$("page").addEventListener("change",()=>showPage(Number($("page").value)).catch(e=>error(e.message)));
-for(const [id,delta] of [["prev",-1],["next",1]])$(id).addEventListener("click",()=>{if(!info?.pages.length)return;const i=info.pages.indexOf(Number($("page").value));const n=info.pages[Math.min(info.pages.length-1,Math.max(0,i+delta))];$("page").value=n;showPage(n).catch(e=>error(e.message));});
-document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{currentTab=b.dataset.tab;document.querySelectorAll("[data-tab]").forEach(t=>{t.classList.toggle("active",t===b);t.setAttribute("aria-selected",t===b);});renderTab();}));
-$("zoom").addEventListener("click",()=>{const zoomed=$("imagearea").classList.toggle("zoomed");$("zoom").textContent=zoomed?"幅に合わせる":"拡大";});
-document.querySelectorAll("[data-download]").forEach(b=>b.addEventListener("click",async()=>{try{const blob=await(await api(`/api/download?name=${b.dataset.download}`)).blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=b.dataset.download;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}catch(e){error(e.message);}}));
-$("quit").addEventListener("click",async()=>{try{const r=await post("/api/quit");closed=true;$("status").textContent=r.message;document.querySelectorAll("button,input,select").forEach(e=>e.disabled=true);}catch(e){error(e.message);}});
+$("start").addEventListener("click", async () => {
+  error("");
+  if ($("ocr").value === "tables" && !$("tables").checked) {
+    error("画像の表を読み取るには「表」にチェックを入れてください。");
+    return;
+  }
+  try {
+    updateStatus(await post("/api/start", {
+      pages: $("pages").value,
+      profile: $("profile").value,
+      tables: $("tables").checked,
+      ocr: $("ocr").value,
+      charts: $("charts").checked,
+      vision_model: $("vision").value
+    }));
+  } catch (e) {
+    error(e.message);
+  }
+});
+$("cancel").addEventListener("click", async () => {
+  try {
+    updateStatus(await post("/api/cancel"));
+  } catch (e) {
+    error(e.message);
+  }
+});
+$("previous").addEventListener("click", async () => {
+  error("");
+  try {
+    updateStatus(await post("/api/previous"));
+  } catch (e) {
+    error(e.message);
+  }
+});
+$("all").addEventListener("click", () => $("pages").value = "all");
+$("page").addEventListener("change", () => showPage(Number($("page").value)).catch(e => error(e.message)));
+for (const [id, delta] of [["prev", -1], ["next", 1]]) $(id).addEventListener("click", () => {
+  if (!info?.pages.length) return;
+  const i = info.pages.indexOf(Number($("page").value));
+  const n = info.pages[Math.min(info.pages.length - 1, Math.max(0, i + delta))];
+  $("page").value = n;
+  showPage(n).catch(e => error(e.message));
+});
+document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => {
+  currentTab = b.dataset.tab;
+  document.querySelectorAll("[data-tab]").forEach(t => {
+    t.classList.toggle("active", t === b);
+    t.setAttribute("aria-selected", t === b);
+  });
+  renderTab();
+}));
+$("zoom").addEventListener("click", () => {
+  const zoomed = $("imagearea").classList.toggle("zoomed");
+  $("zoom").textContent = zoomed ? "幅に合わせる" : "拡大";
+});
+document.querySelectorAll("[data-download]").forEach(b => b.addEventListener("click", async () => {
+  try {
+    const blob = await (await api(`/api/download?name=${b.dataset.download}`)).blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = b.dataset.download;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) {
+    error(e.message);
+  }
+}));
+$("quit").addEventListener("click", async () => {
+  try {
+    const r = await post("/api/quit");
+    closed = true;
+    $("status").textContent = r.message;
+    document.querySelectorAll("button,input,select").forEach(e => e.disabled = true);
+  } catch (e) {
+    error(e.message);
+  }
+});
+
+// ============================================================
+// 7. 日本語OCRと画像AIの利用可否を確認する
+// ============================================================
+
 // このPCで使える日本語OCRと、保存済みの画像対応モデルを確認します。
-async function environment(){
-  try{
-    const e=await(await api("/api/environment")).json();
-    for(const name of e.vision.models){const opt=document.createElement("option");opt.value=name;opt.textContent=name;$("vision").append(opt);}
-    $("environment").textContent=(e.ocr.available?`日本語OCR: 利用できます（${e.ocr.engine==="windows"?"Windows標準機能":"Tesseract"}）`:`日本語OCR: 利用できません。${e.ocr.error}`)+" ／ "+(e.vision.models.length?`画像AI: ${e.vision.models.length}個のローカルモデル` : "画像AI: 画像対応モデル未導入（通常の文字・OCR・罫線表・対応するグラフは画像AIなしで利用できます）");
-  }catch(e){$("environment").textContent="環境を確認できませんでした: "+e.message;}
+async function environment() {
+  try {
+    const e = await (await api("/api/environment")).json();
+    for (const name of e.vision.models) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      $("vision").append(opt);
+    }
+    $("environment").textContent = (e.ocr.available ? `日本語OCR: 利用できます（${e.ocr.engine === "windows" ? "Windows標準機能" : "Tesseract"}）` : `日本語OCR: 利用できません。${e.ocr.error}`) + " ／ " + (e.vision.models.length ? `画像AI: ${e.vision.models.length}個のローカルモデル` : "画像AI: 画像対応モデル未導入（通常の文字・OCR・罫線表・対応するグラフは画像AIなしで利用できます）");
+  } catch (e) {
+    $("environment").textContent = "環境を確認できませんでした: " + e.message;
+  }
 }
 
 // 直接ダブルクリックした場合は、通信を始めず説明書だけを表示します。
@@ -486,7 +723,6 @@ if (location.protocol === "file:" || !token) {
   poll();
   environment();
 }
-
 </script>
 
 </body>

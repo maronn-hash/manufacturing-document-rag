@@ -1,8 +1,24 @@
-"""ブラウザのボタン操作とPDF読み取り処理をつなぐ係。
+"""PDF読み取りアプリの起動と画面操作。
 
-ReviewStateは現在のPDFや進捗を覚える箱です。
-Handlerは画面からの依頼を受け取り、pdf_reader.pyを呼び出して結果を返します。"""
+【全体の流れ】
+    start.cmd → 実行環境を確認 → このPCのブラウザで index.html を開く
+      ↓ 「PDFを選ぶ」
+    save_uploaded_pdf が原本のコピーを input に保存
+      ↓ 「読み取り開始」
+    start_reading が pdf_reader.py の extract_pdf を呼ぶ
+      ↓
+    画面に進捗を表示 → 結果を output から読み、原文と並べて表示
 
+【このコードで使う用語】
+    state    現在選んでいるPDF、処理の進み具合、終了した結果をまとめたもの。
+    GET      ページの画像や進捗など、すでにある情報を画面から取りに来る操作。
+    POST     PDFを選ぶ、開始する、中止するなど、アプリの状態を変える操作。
+    worker   読み取り中も画面を操作できるように、別の処理として実行する関数。
+
+【コードのたどり方】
+    起動方法は第5章の main、ボタンから先の流れは第4章の do_POST を参照。
+    例として「読み取り開始」は /api/start を通って第3章の start_reading に進む。
+"""
 from __future__ import annotations
 
 import argparse
@@ -19,13 +35,25 @@ import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+
+# ============================================================
+# 1. 基本設定と実行環境の準備
+# ============================================================
+
 
 ROOT = Path(__file__).resolve().parent
 MAX_PDF_BYTES = 200 * 1024 * 1024
 
-# 1　起動準備。必要な部品はここでまとめて管理します。
-PACKAGES = ['pdfplumber==0.11.10', 'pypdfium2==5.13.0', 'Pillow==12.3.0', 'pypdf==6.18.0', 'numpy>=1.26,<3']
+# 本文、ページ画像、画像の加工、PDFのページ情報、図形の計算に使う。
+PACKAGES = [
+    'pdfplumber==0.11.10',
+    'pypdfium2==5.13.0',
+    'Pillow==12.3.0',
+    'pypdf==6.18.0',
+    'numpy>=1.26,<3',
+]
 
 
 def install_vision_model():
@@ -77,8 +105,14 @@ from pdf_reader import WARNING_LABELS, ExtractionCancelled, extract_pdf, file_ha
 from images import render_page, ocr_status, local_vision_models
 
 
-# 2　選んだPDFと進捗・結果の管理
+# ============================================================
+# 2. 選択したPDF、進捗、前回の結果を管理する
+# ============================================================
+
+
 class ReviewState:
+    """画面と読み取り処理の両方が参照する状態。更新時はロックで順番を守る。"""
+
     def __init__(self, source=None, result=None):
         """選択PDF・進捗・結果を覚える状態を初期化します。"""
         self.token = secrets.token_urlsafe(32)
@@ -142,11 +176,112 @@ class ReviewState:
             }
 
 
-# 3　画面からの操作を受け付ける
+# ============================================================
+# 3. PDFのコピーを保存し、読み取りを開始する
+# ============================================================
+
+
+def save_uploaded_pdf(state: ReviewState, body: bytes, raw_name: str) -> None:
+    """選んだPDFを専用フォルダーに保存し、前の資料の表示内容をリセットする。"""
+    if b"%PDF-" not in body[:1024]:
+        raise ValueError("PDFファイルを選んでください。")
+
+    # フォルダー部分と、Windowsのファイル名に使えない文字を取り除く。
+    name = Path(unquote(raw_name).replace("\\", "/")).name
+    name = (
+        "".join(
+            c for c in name if c not in '<>:"|?*' and ord(c) >= 32
+        ).strip(". ")
+        or "document.pdf"
+    )
+    if not name.lower().endswith(".pdf"):
+        name = "document.pdf"
+    folder = ROOT / "input" / secrets.token_hex(8)
+    folder.mkdir(parents=True)
+    source = folder / name
+    source.write_bytes(body)
+    state.source, state.source_name = source, name
+    state.records, state.summary, state.result = {}, None, None
+    state.status, state.message = (
+        "idle",
+        "PDFを選択しました。読み取りを開始できます。",
+    )
+
+
+def start_reading(state: ReviewState, data: dict) -> None:
+    """入力内容を確認し、画面からの中止を受け付けながらPDFを読み取る。"""
+    if not state.source:
+        raise ValueError("先にPDFを選んでください。")
+    source = state.source
+    pages = data.get("pages", "all")
+    profile = data.get("profile", "standard")
+    tables = bool(data.get("tables", True))
+    ocr_mode = data.get("ocr", "auto")
+    charts = bool(data.get("charts", True))
+    vision_model = data.get("vision_model") or None
+    if ocr_mode not in ("auto", "always", "off", "tables"):
+        raise ValueError("OCR設定を確認してください。")
+    if vision_model is not None and (
+        not isinstance(vision_model, str) or len(vision_model) > 200
+    ):
+        raise ValueError("画像AIモデルを確認してください。")
+    if not isinstance(pages, str) or len(pages) > 2000:
+        raise ValueError("ページ指定を確認してください。")
+
+    # 前回の中止要求や進捗は今回の読み取りに持ち越さない。
+    state.stop.clear()
+    state.status, state.message = "running", "PDFを確認しています…"
+    state.done = state.total = 0
+    state.records, state.summary, state.result = {}, None, None
+
+    def progress(n, total, message):
+        """処理済みページ数と表示メッセージを更新します。"""
+        with state.lock:
+            state.done, state.total, state.message = (
+                n,
+                total,
+                message,
+            )
+
+    def worker():
+        """画面を止めずに読み取りを実行し、完了・中止・失敗を状態に反映します。"""
+        try:
+            out, _ = extract_pdf(
+                source,
+                ROOT / "output",
+                pages,
+                profile,
+                tables,
+                progress=progress,
+                cancelled=state.stop.is_set,
+                ocr_mode=ocr_mode,
+                charts=charts,
+                vision_model=vision_model,
+            )
+            state.load_result(out)
+        except Exception as exc:
+            with state.lock:
+                state.status = (
+                    "cancelled"
+                    if isinstance(exc, ExtractionCancelled)
+                    else "error"
+                )
+                state.message = str(exc)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+# ============================================================
+# 4. ブラウザからの依頼を受け付ける
+# ============================================================
+
+
 def handler_for(state):
     """指定された状態を共有する、画面の依頼受付クラスを作って返します。"""
 
     class Handler(BaseHTTPRequestHandler):
+        """ブラウザからの依頼を、その内容に合った処理に振り分ける。"""
+
         def log_message(self, *_):
             """標準のアクセスログ出力を抑えます。"""
             pass
@@ -314,90 +449,11 @@ def handler_for(state):
                         )
                         return
                     if route == "/api/upload":
-                        if b"%PDF-" not in body[:1024]:
-                            raise ValueError("PDFファイルを選んでください。")
                         raw_name = self.headers.get("X-File-Name", "document.pdf")
-                        from urllib.parse import unquote
-
-                        name = Path(unquote(raw_name).replace("\\", "/")).name
-                        name = (
-                            "".join(
-                                c for c in name if c not in '<>:"|?*' and ord(c) >= 32
-                            ).strip(". ")
-                            or "document.pdf"
-                        )
-                        if not name.lower().endswith(".pdf"):
-                            name = "document.pdf"
-                        folder = ROOT / "input" / secrets.token_hex(8)
-                        folder.mkdir(parents=True)
-                        source = folder / name
-                        source.write_bytes(body)
-                        state.source, state.source_name = source, name
-                        state.records, state.summary, state.result = {}, None, None
-                        state.status, state.message = (
-                            "idle",
-                            "PDFを選択しました。読み取りを開始できます。",
-                        )
+                        save_uploaded_pdf(state, body, raw_name)
                         self.json(state.info())
                     elif route == "/api/start":
-                        data = json.loads(body)
-                        if not state.source:
-                            raise ValueError("先にPDFを選んでください。")
-                        source = state.source
-                        pages = data.get("pages", "all")
-                        profile = data.get("profile", "standard")
-                        tables = bool(data.get("tables", True))
-                        ocr_mode = data.get("ocr", "auto")
-                        charts = bool(data.get("charts", True))
-                        vision_model = data.get("vision_model") or None
-                        if ocr_mode not in ("auto", "always", "off", "tables"):
-                            raise ValueError("OCR設定を確認してください。")
-                        if vision_model is not None and (
-                            not isinstance(vision_model, str) or len(vision_model) > 200
-                        ):
-                            raise ValueError("画像AIモデルを確認してください。")
-                        if not isinstance(pages, str) or len(pages) > 2000:
-                            raise ValueError("ページ指定を確認してください。")
-                        state.stop.clear()
-                        state.status, state.message = "running", "PDFを確認しています…"
-                        state.done = state.total = 0
-                        state.records, state.summary, state.result = {}, None, None
-
-                        def progress(n, total, message):
-                            """処理済みページ数と表示メッセージを更新します。"""
-                            with state.lock:
-                                state.done, state.total, state.message = (
-                                    n,
-                                    total,
-                                    message,
-                                )
-
-                        def worker():
-                            """画面を止めずに読み取りを実行し、完了・中止・失敗を状態に反映します。"""
-                            try:
-                                out, _ = extract_pdf(
-                                    source,
-                                    ROOT / "output",
-                                    pages,
-                                    profile,
-                                    tables,
-                                    progress=progress,
-                                    cancelled=state.stop.is_set,
-                                    ocr_mode=ocr_mode,
-                                    charts=charts,
-                                    vision_model=vision_model,
-                                )
-                                state.load_result(out)
-                            except Exception as exc:
-                                with state.lock:
-                                    state.status = (
-                                        "cancelled"
-                                        if isinstance(exc, ExtractionCancelled)
-                                        else "error"
-                                    )
-                                    state.message = str(exc)
-
-                        threading.Thread(target=worker, daemon=True).start()
+                        start_reading(state, json.loads(body))
                         self.json(state.info())
                     elif route == "/api/cancel":
                         state.stop.set()
@@ -421,7 +477,11 @@ def handler_for(state):
     return Handler
 
 
-# 4　このPCだけで開ける確認画面を起動する
+# ============================================================
+# 5. このPCだけで開ける確認画面を起動する
+# ============================================================
+
+
 def main():
     """起動引数を読み取り、ローカル確認画面を開始します。"""
     parser = argparse.ArgumentParser(description="PC内だけで動作するPDF読み取り画面")

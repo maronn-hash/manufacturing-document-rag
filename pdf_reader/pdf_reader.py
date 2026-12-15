@@ -1,9 +1,29 @@
-"""PDF読み取り全体の進行係。
+"""PDFから本文・表・グラフを読み取り、出典と一緒に保存する。
 
-入力：PDFの場所と対象ページ、読み取り設定。
-出力：新しい結果フォルダーと処理件数の一覧。
-文字・表・グラフに出典を付けて保存します。中心になる関数は extract_pdf です。"""
+【全体の流れ】
+    PDFとページ指定（例　1-3,5）
+      ↓ 読み取るページを決め、今回の保存先を作る
+    1ページずつ文字・罫線・図形の位置を記録
+      ↓ 埋め込み画像は images.py で文字を認識（OCR）
+    本文・表・グラフの候補
+      ↓ ページをまたいで繰り返す章名などを本文から分ける
+    画面で確認するデータ、本文のテキスト、表とグラフのCSV
 
+【このコードで使う用語】
+    record      1ページ分の読み取り結果。本文、図表、出典、注意点が入る。
+    bbox        紙面上の範囲を示す [左, 上, 右, 下]。左上を原点とする。
+    OCR         写真やスキャン画像に写った文字を読み取る処理。
+    pdf_page    表紙を1と数えたPDFの通し番号。
+    printed_page  紙面に印刷されたページ番号。例として白書のPDF 15ページは紙面2ページ。
+
+【読み始める場所】
+    まず第2章の extract_pdf を読む。具体的な処理は第3章から順にたどれる。
+    操作画面からは app.py が、コマンドからは最後の main が同じ関数を呼ぶ。
+
+【実行例】
+    Windowsでは start.cmd を開く。必要なライブラリは app.py の PACKAGES に記載。
+    コマンドで実行する例　python pdf_reader.py document.pdf --pages 15,230,309
+"""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +36,7 @@ import statistics
 import time
 import unicodedata
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -29,13 +50,19 @@ from images import (
     raster_bar_rectangles, read_image, render_page,
 )
 
-# 目次　1 設定と本文　2 全体の進行　3 画像の読み取り範囲　4 保存　5 コマンド操作
-# 最初に extract_pdf を検索すると、処理の順番をまとめて確認できます。
 
+# ============================================================
+# 1. 基本設定と読み取り条件
+# ============================================================
 
-# ── 1　設定・本文・見出し・出典ページ ────────────────────────────────
 
 SCHEMA_VERSION = "2.4"
+OCR_RENDER_SCALE = 2.7  # 細かい文字を読むため、PDFを拡大して画像化。
+# 同じ側の余白に3ページ以上現れる文字列を、繰り返しの候補にする。
+MIN_MARGIN_PAGES = 3
+# 表の外枠が少しずれていても同じ表として扱う。四辺のずれの合計で比較する。
+TABLE_EDGE_TOLERANCE = 25
+
 WARNING_LABELS = {
     "needs_ocr": "PDFから文字を直接取得できませんでした。原文と画像の文字を確認してください。",
     "figure_review": "図・画像があります。数値と項目の対応は原文で確認してください。",
@@ -58,7 +85,112 @@ WARNING_LABELS = {
 
 
 class ExtractionCancelled(Exception):
-    pass
+    """利用者が中止した場合に、処理の失敗と区別して画面に伝える。"""
+
+
+@dataclass(frozen=True)
+class ReadOptions:
+    """画面とコマンドのどちらからでも指定できる、全ページ共通の設定。"""
+
+    profile: str
+    tables: bool
+    ocr_mode: str
+    charts: bool
+    vision_model: str | None
+
+
+@dataclass(frozen=True)
+class Document:
+    """全ページから参照する原本の情報。内部のページ番号は0から数える。"""
+
+    source: Path
+    document_id: str
+    total_pages: int
+    selected: list[int]
+    labels: list[str]
+
+
+# ============================================================
+# 2. PDFを1冊読み取る流れ
+# ============================================================
+
+
+def extract_pdf(
+    source: str | Path,
+    output_root: str | Path,
+    pages: str = "all",
+    profile: str = "standard",
+    tables: bool = True,
+    progress: Callable[[int, int, str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    ocr_mode: str = "auto",
+    charts: bool = True,
+    vision_model: str | None = None,
+) -> tuple[Path, dict]:
+    """指定したPDFを読み取り、保存先フォルダーと処理結果の辞書を返します。
+
+    設定確認 → ページごとの文字・図表抽出 → 余白整理 → JSON・CSV保存。
+    progressは進捗通知、cancelledは中止要求の確認に使う関数です。
+    毎回新しいフォルダーを作り、原本や以前の結果を上書きしません。"""
+
+    # 1. 原本と設定を確認する。ここで失敗した場合は出力フォルダーを作らない。
+    source = Path(source).expanduser().resolve()
+    options = ReadOptions(profile, tables, ocr_mode, charts, vision_model)
+    validate_input(source, options)
+    started = time.perf_counter()
+    document = open_document(source, pages)
+    ocr_config = ocr_status() if ocr_mode != "off" else {"available": False, "engine": None}
+
+    # 2. 読み取りごとに新しい保存先を作る。中止した場合も前回の結果は残る。
+    run = create_output_folder(source, Path(output_root).expanduser().resolve())
+    status_file = run / "status.json"
+    write_json(status_file, {"status": "running", "document_id": document.document_id})
+    records = []
+    try:
+        # 3. 本文と図表をページごとに読み、途中経過を保存する。
+        read_pages(document, options, run, ocr_config, records, progress, cancelled)
+
+        # 4. 全ページがそろってから、繰り返す章名や余白を判定する。
+        organize_text(records, profile)
+
+        # 5. 読み取り結果と、確認が必要なページの一覧を保存する。
+        save_results(run, records)
+        summary = build_summary(document, records, options, ocr_config, started)
+        write_json(run / "summary.json", summary)
+        status = "completed_with_errors" if summary["pages_with_processing_errors"] else "completed"
+        write_json(status_file, {"status": status, "processed_pages": len(records)})
+        return run, summary
+    except BaseException as exc:
+        write_json(
+            status_file,
+            {
+                "status": (
+                    "cancelled" if isinstance(exc, ExtractionCancelled) else "failed"
+                ),
+                "processed_pages": len(records),
+                "error": str(exc),
+            },
+        )
+        raise
+
+
+# ============================================================
+# 3. 原本の確認と保存先の準備
+# ============================================================
+
+
+def validate_input(source: Path, options: ReadOptions) -> None:
+    """読み取りを始める前に、ファイルや選択した機能が使えるか調べる。"""
+    if not source.is_file():
+        raise ValueError(f"PDFが見つかりません: {source}")
+    if options.profile not in ("standard", "whitepaper"):
+        raise ValueError("未知の余白設定です。")
+    if options.ocr_mode not in ("off", "auto", "always", "tables"):
+        raise ValueError("OCR設定は auto / always / tables / off で指定してください。")
+    if options.vision_model and options.vision_model not in local_vision_models()["models"]:
+        raise ValueError(
+            "画像対応のローカルOllamaモデルがありません。画像AIなしで実行できます。"
+        )
 
 
 def parse_pages(value: str, total: int) -> list[int]:
@@ -79,6 +211,197 @@ def parse_pages(value: str, total: int) -> list[int]:
             raise ValueError(f"ページ範囲は 1〜{total} の中で指定してください: {part}")
         result.update(range(start - 1, end))
     return sorted(result)
+
+
+def file_hash(path: Path) -> str:
+    """ファイル内容から識別用のSHA-256を作ります。同じPDFかを照合するためです。"""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def open_document(source: Path, pages: str) -> Document:
+    """同名の別資料と混ざらないよう、PDFの内容から識別番号を作る。"""
+    source_sha = file_hash(source)
+    document_id = f"sha256:{source_sha}"
+    metadata_pdf = PdfReader(str(source))
+    if metadata_pdf.is_encrypted and metadata_pdf.decrypt("") == 0:
+        raise ValueError("パスワード付きPDFです。解除したコピーを選んでください。")
+    total_pages = len(metadata_pdf.pages)
+    selected = parse_pages(pages, total_pages)
+    # ページラベルはPDFの目次などに使う番号。紙面の印刷番号とは別に残す。
+    try:
+        labels = metadata_pdf.page_labels
+    except Exception:
+        labels = [str(i + 1) for i in range(total_pages)]
+    return Document(source, document_id, total_pages, selected, labels)
+
+
+def create_output_folder(source: Path, output_root: Path) -> Path:
+    """同じPDFを読み直しても上書きしないよう、日時を付ける。"""
+    output_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    safe_stem = re.sub(r"[^\w.-]+", "_", source.stem)[:70] or "document"
+    run = output_root / f"{safe_stem}_{stamp}"
+    run.mkdir()
+    return run
+
+
+# ============================================================
+# 4. ページごとの読み取りと途中保存
+# ============================================================
+
+
+def check_cancelled(cancelled) -> None:
+    """画面からの中止要求がある場合だけ処理を止める。"""
+    if cancelled and cancelled():
+        raise ExtractionCancelled(
+            "読み取りを中止しました。途中の記録は checkpoint.jsonl に保存されています。"
+        )
+
+
+def read_pages(document, options, run, ocr_config, records, progress, cancelled):
+    """1ページ終わるたびに記録を残す。中止時も完了したページ数が分かる。"""
+    selected = document.selected
+    total_pages = document.total_pages
+    with (
+        pdfplumber.open(document.source, laparams={"detect_vertical": True}) as pdf,
+        ocr_session(ocr_config) as reader,
+    ):
+        for done, index in enumerate(selected, 1):
+            check_cancelled(cancelled)
+            page_started = time.perf_counter()
+            if progress:
+                progress(
+                    done - 1,
+                    len(selected),
+                    f"PDF {index + 1} / {total_pages} ページを読み取り中…",
+                )
+            page = pdf.pages[index]
+            try:
+                record = read_page(page, index, document, run, options, reader, cancelled)
+            finally:
+                # 大きな資料でも読み終えたページをメモリに抱え続けない。
+                page.close()
+
+            record["elapsed_seconds"] = round(time.perf_counter() - page_started, 3)
+            records.append(record)
+            with (run / "checkpoint.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if progress:
+                progress(
+                    done, len(selected), f"PDF {index + 1} / {total_pages} ページ"
+                )
+            check_cancelled(cancelled)
+
+
+def new_page_record(page, index: int, document: Document) -> dict:
+    """読み取れなかった項目も、空欄や空のリストとして残す。"""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "document_id": document.document_id,
+        "source_file": document.source.name,
+        "pdf_page": index + 1,
+        "pdf_page_label": document.labels[index],
+        "printed_page": None,
+        "printed_page_candidates": [],
+        "width": round(page.width, 2),
+        "height": round(page.height, 2),
+        "coordinate_system": "PDF points, origin top-left",
+        "raw_text": "",
+        "layout_text": "",
+        "text": "",
+        "excluded_text": "",
+        "lines": [],
+        "heading_candidates": [],
+        "table_candidates": [],
+        "image_regions": [],
+        "warnings": [],
+        "errors": [],
+        "reading_order": "top_to_bottom_left_to_right_candidate",
+        "verified": False,
+        "ocr_text": "",
+        "ocr_results": [],
+        "charts": [],
+        "figures": [],
+        "vision": None,
+    }
+
+
+def read_page(page, index, document, run, options, reader, cancelled) -> dict:
+    """1ページを読む。表や画像の読み取りに失敗しても、取得済みの本文を残す。"""
+    record = new_page_record(page, index, document)
+    try:
+        read_page_text(page, record)
+        if options.tables:
+            read_ruled_tables(page, record)
+        try:
+            enrich_page(
+                document.source, page, record, run, options.ocr_mode, reader,
+                charts_enabled=options.charts, vision_model=options.vision_model,
+                cancelled=cancelled, tables_enabled=options.tables,
+            )
+            # スキャン原稿では、紙面番号も画像の認識後に初めて読める。
+            if record.get("text_source") == "ocr":
+                (
+                    record["printed_page"],
+                    record["printed_page_candidates"],
+                ) = detect_printed_page(record["lines"], page.height)
+            if (
+                record["table_candidates"]
+                and "table_review" not in record["warnings"]
+            ):
+                record["warnings"].append("table_review")
+        except Exception as exc:
+            record["warnings"].append("enrichment_error")
+            record["errors"].append(f"images: {type(exc).__name__}: {exc}")
+    except Exception as exc:
+        record["warnings"].append("page_error")
+        record["errors"].append(f"{type(exc).__name__}: {exc}")
+    return record
+
+
+def read_page_text(page, record: dict) -> None:
+    """文字の並び、印刷番号、画像の位置を記録し、目視確認が必要な箇所を示す。"""
+    record["raw_text"] = page.extract_text() or ""
+    record["layout_text"] = page.extract_text(layout=True) or ""
+    record["lines"] = extract_lines(page)
+    record["printed_page"], record["printed_page_candidates"] = (
+        detect_printed_page(record["lines"], page.height)
+    )
+    record["image_regions"] = [
+        {
+            "bbox": [
+                round(img[k], 2) for k in ("x0", "top", "x1", "bottom")
+            ],
+            "pixel_size": list(img.get("srcsize", [])),
+        }
+        for img in page.images
+    ]
+    if not record["raw_text"].strip():
+        record["warnings"].append("needs_ocr")
+    if "\ufffd" in record["raw_text"] or "(cid:" in record["raw_text"]:
+        record["warnings"].append("replacement_characters")
+    if record["image_regions"] or any(
+        re.match(r"^図\s*\d", l["text"]) for l in record["lines"]
+    ):
+        record["warnings"].append("figure_review")
+    if (
+        sum(
+            l["parallel_segments"]
+            for l in record["lines"]
+            if l["zone"] == "body"
+        )
+        >= 4
+    ):
+        record["warnings"].append("layout_review")
+
+
+# ============================================================
+# 5. 本文・見出し・紙面番号の判定
+# ============================================================
 
 
 def normalized(text: str) -> str:
@@ -174,7 +497,7 @@ def extract_lines(page) -> list[dict]:
                 )
     result.sort(key=lambda l: (round(l["bbox"][1] / 3), l["bbox"][0]))
     for i, line in enumerate(result):
-        line["line_id"] = f"p{page.page_number:04d}-l{i+1:04d}"
+        line["line_id"] = f"p{page.page_number:04d}-l{i + 1:04d}"
     return result
 
 
@@ -207,11 +530,11 @@ def classify_lines(record: dict, repeated: set[tuple[str, str]], profile: str):
         if line["zone"] == "body" and len(line["text"]) > 20
     ]
     # 表の小さな文字が多数あっても、本文まで大見出しにしない。
-    prose = [l["font_size"] for l in lines if l["zone"]=="body" and len(l["text"])>20
-             and not any(t["bbox"][1] <= (l["bbox"][1]+l["bbox"][3])/2 <= t["bbox"][3]
-                         and t["bbox"][0] <= (l["bbox"][0]+l["bbox"][2])/2 <= t["bbox"][2]
-                         for t in record.get("table_candidates",[]))]
-    if len(prose)>=3:
+    prose = [l["font_size"] for l in lines if l["zone"] == "body" and len(l["text"]) > 20
+             and not any(t["bbox"][1] <= (l["bbox"][1] + l["bbox"][3]) / 2 <= t["bbox"][3]
+                         and t["bbox"][0] <= (l["bbox"][0] + l["bbox"][2]) / 2 <= t["bbox"][2]
+                         for t in record.get("table_candidates", []))]
+    if len(prose) >= 3:
         sizes = prose
     typical_size = statistics.median(sizes) if sizes else 10
     headings = []
@@ -255,7 +578,7 @@ def classify_lines(record: dict, repeated: set[tuple[str, str]], profile: str):
             font_heading = (
                 4 <= len(text) <= 130
                 and line["font_size"] >= typical_size * 1.15
-                and not text.endswith(("、","。","，","．"))
+                and not text.endswith(("、", "。", "，", "．"))
                 and bool(re.search(r"[A-Za-zぁ-んァ-ヶ一-龯]", text))
             )
             if level or font_heading:
@@ -280,22 +603,65 @@ def classify_lines(record: dict, repeated: set[tuple[str, str]], profile: str):
         record["warnings"].append("margin_profile")
 
 
-def file_hash(path: Path) -> str:
-    """ファイル内容から識別用のSHA-256を作ります。同じPDFかを照合するためです。"""
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
+def organize_text(records: list[dict], profile: str) -> None:
+    """同じページに何度出ても1回と数え、ページをまたぐ繰り返しだけを探す。"""
+    occurrences = Counter()
+    for record in records:
+        occurrences.update(
+            {
+                (line["zone"], normalized(line["text"]))
+                for line in record["lines"]
+                if line["zone"] != "body"
+            }
+        )
+    repeated = {key for key, count in occurrences.items() if count >= MIN_MARGIN_PAGES}
+    for record in records:
+        classify_lines(record, repeated, profile)
+        if (
+            record.get("text_source") != "ocr"
+            and record.get("ocr_text", "").strip()
+        ):
+            record["text"] += (
+                "\n\n[画像からの文字認識・要確認]\n" + record["ocr_text"].strip()
+            )
 
 
+# ============================================================
+# 6. 罫線から表を読み、見出しと数値を対応付ける
+# ============================================================
 
 
-# ── 2　全体の進行　ここから読み始める ────────────────────────────────
+def read_ruled_tables(page, record: dict) -> None:
+    """囲み枠を表と間違えないよう、2行2列以上の候補を残す。"""
+    try:
+        for table in page.find_tables():
+            rows, vertical_cells = read_table_rows(table)
+            if (
+                len(rows) < 2
+                or max((len(row) for row in rows), default=0) < 2
+            ):
+                continue
+            record["table_candidates"].append(
+                {
+                    "bbox": [round(v, 2) for v in table.bbox],
+                    "rows": rows,
+                    "method": "ruled_lines",
+                    "vertical_cells": vertical_cells,
+                    "verified": False,
+                }
+            )
+        if record["table_candidates"]:
+            record["warnings"].append("table_review")
+    except Exception as exc:
+        record["warnings"].append("table_error")
+        record["errors"].append(
+            f"table: {type(exc).__name__}: {exc}"
+        )
+
 
 def combine_headers(table, rows):
     """セルの実際の幅で、上段の親見出しがどの下段列にかかるか確かめる。"""
-    if len(rows)<3 or not any(v is None for v in rows[0]):
+    if len(rows) < 3 or not any(v is None for v in rows[0]):
         return rows
     first, second = table.rows[:2]
     names = list(rows[0])
@@ -303,21 +669,21 @@ def combine_headers(table, rows):
     for i, cell in enumerate(first.cells):
         if not cell or not rows[0][i]:
             continue
-        children = [j for j,c in enumerate(second.cells)
-                    if c and c[0]>=cell[0]-.5 and c[2]<=cell[2]+.5
-                    and abs(c[1]-cell[3])<.5]
+        children = [j for j, c in enumerate(second.cells)
+                    if c and c[0] >= cell[0] - .5 and c[2] <= cell[2] + .5
+                    and abs(c[1] - cell[3]) < .5]
         if not children:
             continue
         # 数値データや通常の行は見出しに繰り上げない。
-        if any(not rows[1][j] or len(rows[1][j])>24 or re.search(r"\d", rows[1][j])
+        if any(not rows[1][j] or len(rows[1][j]) > 24 or re.search(r"\d", rows[1][j])
                for j in children):
             return rows
-        merged |= len(children)>1
+        merged |= len(children) > 1
         for j in children:
-            parent = re.sub(r"\s+", "",rows[0][i])
-            names[j] = parent+" ／ "+rows[1][j].strip()
+            parent = re.sub(r"\s+", "", rows[0][i])
+            names[j] = parent + " ／ " + rows[1][j].strip()
     if merged and all(names) and any(c is None for c in second.cells):
-        return [names,*rows[2:]]
+        return [names, *rows[2:]]
     return rows
 
 
@@ -335,8 +701,8 @@ def read_table_rows(table):
                 continue
             # 文字の中心がセル内にあるものだけを使い、隣の列や空欄は動かさない。
             chars = [c for c in table.page.chars if c["text"].strip()
-                     and left <= (c["x0"]+c["x1"])/2 < right
-                     and top <= (c["top"]+c["bottom"])/2 < bottom]
+                     and left <= (c["x0"] + c["x1"]) / 2 < right
+                     and top <= (c["top"] + c["bottom"]) / 2 < bottom]
             if len(chars) < 2 or not re.search(r"[ぁ-んァ-ヶ一-龯]", rows[i][j]):
                 continue
             size = statistics.median(c["height"] for c in chars)
@@ -346,359 +712,25 @@ def read_table_rows(table):
                     columns.append([])
                 columns[-1].append(c)
             # 通常の横書きの折り返しと区別する。縦書きは列間に余白がある。
-            if max(map(len, columns)) < max(2, len(columns)*2):
+            if max(map(len, columns)) < max(2, len(columns) * 2):
                 continue
-            if any(a[0]["x0"]-b[0]["x0"] < size*1.1 for a,b in zip(columns,columns[1:])):
+            if any(a[0]["x0"] - b[0]["x0"] < size * 1.1 for a, b in zip(columns, columns[1:])):
                 continue
             for col in columns:
                 col.sort(key=lambda c: c["top"])
-            steps = [b["top"] - a["top"] for col in columns for a,b in zip(col,col[1:])]
-            if not steps or not all(.65*size <= step <= (2.5 if len(columns)==1 else 1.4)*size for step in steps):
+            steps = [b["top"] - a["top"] for col in columns for a, b in zip(col, col[1:])]
+            if not steps or not all(.65 * size <= step <= (2.5 if len(columns) == 1 else 1.4) * size for step in steps):
                 continue
             value = "".join(c["text"] for col in columns for c in col)
             if Counter(value) == Counter(re.sub(r"\s", "", rows[i][j])):
                 rows[i][j] = value
-                corrected.append([i+1, j+1])
+                corrected.append([i + 1, j + 1])
     return combine_headers(table, rows), corrected
 
 
-def extract_pdf(
-    source: str | Path,
-    output_root: str | Path,
-    pages: str = "all",
-    profile: str = "standard",
-    tables: bool = True,
-    progress: Callable[[int, int, str], None] | None = None,
-    cancelled: Callable[[], bool] | None = None,
-    ocr_mode: str = "auto",
-    charts: bool = True,
-    vision_model: str | None = None,
-) -> tuple[Path, dict]:
-    """指定したPDFを読み取り、保存先フォルダーと処理結果の辞書を返します。
-
-    流れ：設定確認 → ページごとの文字・図表抽出 → 余白整理 → JSON・CSV保存。
-    progressは進捗通知、cancelledは中止要求の確認に使う関数です。
-    毎回新しいフォルダーを作り、原本や以前の結果を上書きしません。"""
-    # 1. 入力と設定を確認し、同じ文書かを照合するためのIDを準備します。
-    source = Path(source).expanduser().resolve()
-    output_root = Path(output_root).expanduser().resolve()
-    if not source.is_file():
-        raise ValueError(f"PDFが見つかりません: {source}")
-    if profile not in ("standard", "whitepaper"):
-        raise ValueError("未知の余白設定です。")
-    if ocr_mode not in ("off", "auto", "always", "tables"):
-        raise ValueError("OCR設定は auto / always / tables / off で指定してください。")
-    if vision_model:
-
-        if vision_model not in local_vision_models()["models"]:
-            raise ValueError(
-                "画像対応のローカルOllamaモデルがありません。画像AIなしで実行できます。"
-            )
-    started = time.perf_counter()
-    source_sha = file_hash(source)
-    document_id = f"sha256:{source_sha}"
-    metadata_pdf = PdfReader(str(source))
-    if metadata_pdf.is_encrypted and metadata_pdf.decrypt("") == 0:
-        raise ValueError("パスワード付きPDFです。解除したコピーを選んでください。")
-    total_pages = len(metadata_pdf.pages)
-    selected = parse_pages(pages, total_pages)
-
-    ocr_config = (
-        ocr_status() if ocr_mode != "off" else {"available": False, "engine": None}
-    )
-    try:
-        labels = metadata_pdf.page_labels
-    except Exception:
-        labels = [str(i + 1) for i in range(total_pages)]
-    output_root.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    safe_stem = re.sub(r"[^\w.-]+", "_", source.stem)[:70] or "document"
-    run = output_root / f"{safe_stem}_{stamp}"
-    # 2. 今回専用の保存先を作り、以前の結果を保持します。
-    run.mkdir()
-    records = []
-    status_file = run / "status.json"
-
-    def write_json(path, value):
-        """辞書や一覧を、日本語を読めるJSONファイルとして保存します。"""
-        path.write_text(
-            json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-    write_json(status_file, {"status": "running", "document_id": document_id})
-    try:
-        # 3. 各ページから文字・表を取り出し、OCRやグラフ処理を加えます。
-        with pdfplumber.open(source, laparams={"detect_vertical": True}) as pdf, ocr_session(ocr_config) as reader:
-            for done, index in enumerate(selected, 1):
-                if cancelled and cancelled():
-                    raise ExtractionCancelled(
-                        "読み取りを中止しました。途中の記録は checkpoint.jsonl に保存されています。"
-                    )
-                page_started = time.perf_counter()
-                if progress:
-                    progress(
-                        done - 1,
-                        len(selected),
-                        f"PDF {index+1} / {total_pages} ページを読み取り中…",
-                    )
-                page = pdf.pages[index]
-                record = {
-                    "schema_version": SCHEMA_VERSION,
-                    "document_id": document_id,
-                    "source_file": source.name,
-                    "pdf_page": index + 1,
-                    "pdf_page_label": labels[index],
-                    "printed_page": None,
-                    "printed_page_candidates": [],
-                    "width": round(page.width, 2),
-                    "height": round(page.height, 2),
-                    "coordinate_system": "PDF points, origin top-left",
-                    "raw_text": "",
-                    "layout_text": "",
-                    "text": "",
-                    "excluded_text": "",
-                    "lines": [],
-                    "heading_candidates": [],
-                    "table_candidates": [],
-                    "image_regions": [],
-                    "warnings": [],
-                    "errors": [],
-                    "reading_order": "top_to_bottom_left_to_right_candidate",
-                    "verified": False,
-                    "ocr_text": "",
-                    "ocr_results": [],
-                    "charts": [],
-                    "figures": [],
-                    "vision": None,
-                }
-                try:
-                    record["raw_text"] = page.extract_text() or ""
-                    record["layout_text"] = page.extract_text(layout=True) or ""
-                    record["lines"] = extract_lines(page)
-                    record["printed_page"], record["printed_page_candidates"] = (
-                        detect_printed_page(record["lines"], page.height)
-                    )
-                    record["image_regions"] = [
-                        {
-                            "bbox": [
-                                round(img[k], 2) for k in ("x0", "top", "x1", "bottom")
-                            ],
-                            "pixel_size": list(img.get("srcsize", [])),
-                        }
-                        for img in page.images
-                    ]
-                    if not record["raw_text"].strip():
-                        record["warnings"].append("needs_ocr")
-                    if "\ufffd" in record["raw_text"] or "(cid:" in record["raw_text"]:
-                        record["warnings"].append("replacement_characters")
-                    if record["image_regions"] or any(
-                        re.match(r"^図\s*\d", l["text"]) for l in record["lines"]
-                    ):
-                        record["warnings"].append("figure_review")
-                    if (
-                        sum(
-                            l["parallel_segments"]
-                            for l in record["lines"]
-                            if l["zone"] == "body"
-                        )
-                        >= 4
-                    ):
-                        record["warnings"].append("layout_review")
-                    if tables:
-                        try:
-                            for table in page.find_tables():
-                                rows, vertical_cells = read_table_rows(table)
-                                if (
-                                    len(rows) < 2
-                                    or max((len(row) for row in rows), default=0) < 2
-                                ):
-                                    continue
-                                record["table_candidates"].append(
-                                    {
-                                        "bbox": [round(v, 2) for v in table.bbox],
-                                        "rows": rows,
-                                        "method": "ruled_lines",
-                                        "vertical_cells": vertical_cells,
-                                        "verified": False,
-                                    }
-                                )
-                            if record["table_candidates"]:
-                                record["warnings"].append("table_review")
-                        except Exception as exc:
-                            record["warnings"].append("table_error")
-                            record["errors"].append(
-                                f"table: {type(exc).__name__}: {exc}"
-                            )
-                    try:
-                        enrich_page(
-                            source,
-                            page,
-                            record,
-                            run,
-                            ocr_mode,
-                            reader,
-                            charts,
-                            vision_model,
-                            cancelled,
-                            tables_enabled=tables,
-                        )
-                        if record.get("text_source") == "ocr":
-                            (
-                                record["printed_page"],
-                                record["printed_page_candidates"],
-                            ) = detect_printed_page(record["lines"], page.height)
-                        if (
-                            record["table_candidates"]
-                            and "table_review" not in record["warnings"]
-                        ):
-                            record["warnings"].append("table_review")
-                    except Exception as exc:
-                        record["warnings"].append("enrichment_error")
-                        record["errors"].append(f"images: {type(exc).__name__}: {exc}")
-                except Exception as exc:
-                    record["warnings"].append("page_error")
-                    record["errors"].append(f"{type(exc).__name__}: {exc}")
-                finally:
-                    page.close()
-                record["elapsed_seconds"] = round(time.perf_counter() - page_started, 3)
-                records.append(record)
-                with (run / "checkpoint.jsonl").open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
-                if progress:
-                    progress(
-                        done, len(selected), f"PDF {index+1} / {total_pages} ページ"
-                    )
-                if cancelled and cancelled():
-                    raise ExtractionCancelled(
-                        "読み取りを中止しました。途中の記録は checkpoint.jsonl に保存されています。"
-                    )
-        # 4. 複数ページに繰り返す余白を見つけ、本文と分けます。
-        occurrences = Counter()
-        for record in records:
-            occurrences.update(
-                {
-                    (line["zone"], normalized(line["text"]))
-                    for line in record["lines"]
-                    if line["zone"] != "body"
-                }
-            )
-        repeated = {key for key, count in occurrences.items() if count >= 3}
-        for record in records:
-            classify_lines(record, repeated, profile)
-            if (
-                record.get("text_source") != "ocr"
-                and record.get("ocr_text", "").strip()
-            ):
-                record["text"] += (
-                    "\n\n[画像からの文字認識・要確認]\n" + record["ocr_text"].strip()
-                )
-        # 5. 原文に戻れる出典を保ち、CSV・JSON・テキストに保存します。
-        write_csv_exports(run, records)
-        write_json(run / "pages.json", records)
-        with (run / "pages.jsonl").open("w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        with (run / "extracted.txt").open("w", encoding="utf-8") as f:
-            for record in records:
-                f.write(
-                    f"\n===== PDF {record['pdf_page']} / 紙面 {record['printed_page'] or '不明'} =====\n{record['text']}\n"
-                )
-        counts = Counter(w for record in records for w in set(record["warnings"]))
-        summary = {
-            "schema_version": SCHEMA_VERSION,
-            "document_id": document_id,
-            "source_file": source.name,
-            "source_sha256": source_sha,
-            "source_bytes": source.stat().st_size,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "pdf_total_pages": total_pages,
-            "selected_pages": [i + 1 for i in selected],
-            "processed_pages": len(records),
-            "successful_pages": sum("page_error" not in r["warnings"] for r in records),
-            "error_pages": [
-                r["pdf_page"] for r in records if "page_error" in r["warnings"]
-            ],
-            "text_characters": sum(len(r["text"]) for r in records),
-            "printed_pages_detected": sum(
-                r["printed_page"] is not None for r in records
-            ),
-            "heading_candidates": sum(len(r["heading_candidates"]) for r in records),
-            "table_candidates": sum(len(r["table_candidates"]) for r in records),
-            "charts": sum(len(r["charts"]) for r in records),
-            "chart_values": sum(
-                sum(i["value"] is not None for i in c["items"])
-                for r in records
-                for c in r["charts"]
-            ),
-            "estimated_chart_values": sum(
-                i.get("estimated_value") is not None
-                for r in records for c in r["charts"] for i in c["items"]
-            ),
-            "ocr_pages": sum(bool(r["ocr_results"]) for r in records),
-            "ocr_regions": sum(len(r["ocr_results"]) for r in records),
-            "ocr_duplicates": sum(r.get("ocr_duplicates", 0) for r in records),
-            "vision_pages": sum(bool(r["vision"]) for r in records),
-            "ocr_environment": ocr_config,
-            "warning_counts": dict(counts),
-            "warning_labels": WARNING_LABELS,
-            "settings": {
-                "profile": profile,
-                "tables": tables,
-                "ocr": ocr_mode,
-                "charts": charts,
-                "vision_model": vision_model,
-            },
-            "elapsed_seconds": round(time.perf_counter() - started, 2),
-            "verification": "Automatic candidates only; compare important passages with original PDF.",
-        }
-        summary["pages_with_processing_errors"] = [
-            r["pdf_page"]
-            for r in records
-            if r["errors"] or (r.get("vision") or {}).get("status") == "error"
-        ]
-        write_json(run / "summary.json", summary)
-        write_json(
-            status_file,
-            {
-                "status": (
-                    "completed_with_errors"
-                    if summary["pages_with_processing_errors"]
-                    else "completed"
-                ),
-                "processed_pages": len(records),
-            },
-        )
-        return run, summary
-    except BaseException as exc:
-        write_json(
-            status_file,
-            {
-                "status": (
-                    "cancelled" if isinstance(exc, ExtractionCancelled) else "failed"
-                ),
-                "processed_pages": len(records),
-                "error": str(exc),
-            },
-        )
-        raise
-
-
-
-
-# ── 3　画像を読む範囲の選択と、1ページ分の結果の統合 ────────────────────────────────
-
-OCR_RENDER_SCALE = 2.7  # 細かい文字を読むため、PDFを拡大して画像化。
-
-
-def scale_bbox(box, sx, sy, offset=(0, 0)):
-    """画像上の範囲を、倍率と開始位置を使ってPDF上の範囲に変換します。
-    boxは[左, 上, 右, 下]、sx・syは横・縦の倍率、offsetは切り出し元の位置です。"""
-    return [
-        round(box[0] * sx + offset[0], 2),
-        round(box[1] * sy + offset[1], 2),
-        round(box[2] * sx + offset[0], 2),
-        round(box[3] * sy + offset[1], 2),
-    ]
+# ============================================================
+# 7. 画像の文字、表、グラフをページの記録に加える
+# ============================================================
 
 
 def enrich_page(
@@ -748,85 +780,10 @@ def enrich_page(
                 ocr_config.get("error", "OCRエンジンがありません。")
             )
         elif regions:
-            (run / "images").mkdir(exist_ok=True)
-            for index, box in enumerate(regions):
-                if cancelled and cancelled():
-                    break
-                px = [
-                    max(0, box[0] / page.width * image.width),
-                    max(0, box[1] / page.height * image.height),
-                    min(image.width, box[2] / page.width * image.width),
-                    min(image.height, box[3] / page.height * image.height),
-                ]
-                # 1ピクセルより細い画像も、少なくとも1ピクセルを切り出す。
-                x0, y0, x1, y1 = map(int, px)
-                crop = image.crop((x0, y0, max(x0+1,x1), max(y0+1,y1)))
-                filename = f'p{record["pdf_page"]:04d}_ocr{index+1:02d}.png'
-                target = run / "images" / filename
-                try:
-                    if ocr_mode == "tables" and not image_grid(crop):
-                        continue
-                    crop.save(target)
-                    prepared = prepare_ocr_image(crop)
-                    prepared_path = target.with_name(target.stem + "_prepared.png")
-                    try:
-                        prepared.save(prepared_path)
-                    finally:
-                        prepared.close()
-                    result = read_image(prepared_path, ocr_config)
-                    result["ocr_input"] = "images/" + prepared_path.name
-                    sx = (box[2] - box[0]) / crop.width
-                    sy = (box[3] - box[1]) / crop.height
-                    words = [
-                        {**w, "bbox": scale_bbox(w["bbox"], sx, sy, (box[0], box[1]))}
-                        for w in result["words"]
-                    ]
-                    result.update(
-                        {"bbox": box, "image": "images/" + filename, "words": words}
-                    )
-                    record["ocr_results"].append(result)
-                    # 罫線の検出は画像の座標で行い、保存時にPDFの座標へ戻します。
-                    pixel_words = [
-                        {
-                            **w,
-                            "bbox": [
-                                (w["bbox"][0] - box[0]) / sx,
-                                (w["bbox"][1] - box[1]) / sy,
-                                (w["bbox"][2] - box[0]) / sx,
-                                (w["bbox"][3] - box[1]) / sy,
-                            ],
-                        }
-                        for w in words
-                    ]
-                    for table in (
-                        extract_image_tables(crop, pixel_words)
-                        if tables_enabled
-                        else []
-                    ):
-                        table["bbox"] = scale_bbox(
-                            table["bbox"], sx, sy, (box[0], box[1])
-                        )
-                        if not any(
-                            sum(abs(a - b) for a, b in zip(table["bbox"], t["bbox"]))
-                            < 25
-                            for t in record["table_candidates"]
-                        ):
-                            record["table_candidates"].append(table)
-                    if charts_enabled and not record["charts"]:
-                        rects = [
-                            {"bbox": scale_bbox(r["bbox"], sx, sy, (box[0], box[1]))}
-                            for r in raster_bar_rectangles(crop)
-                        ]
-                        record["charts"].extend(
-                            extract_bar_charts(
-                                rects, words, page.width, page.height, captions, "ocr"
-                            )
-                        )
-                except Exception as exc:
-                    record["warnings"].append("ocr_failed")
-                    record["errors"].append(f"OCR: {type(exc).__name__}: {exc}")
-                finally:
-                    crop.close()
+            read_image_regions(
+                image, regions, page, record, run, ocr_mode, ocr_config,
+                tables_enabled, charts_enabled, captions, cancelled,
+            )
         merge_ocr_lines(record)
         if record["ocr_text"].strip():
             record["warnings"].append("ocr_review")
@@ -883,11 +840,119 @@ def select_ocr_regions(page, record, ocr_mode):
     return regions
 
 
+def read_image_regions(
+    image, regions, page, record, run, ocr_mode, ocr_config,
+    tables_enabled, charts_enabled, captions, cancelled,
+):
+    """対象の画像を1枚ずつ読み取る。1枚の失敗で残りの画像を飛ばさない。"""
+    (run / "images").mkdir(exist_ok=True)
+    for index, box in enumerate(regions):
+        if cancelled and cancelled():
+            break
+        px = [
+            max(0, box[0] / page.width * image.width),
+            max(0, box[1] / page.height * image.height),
+            min(image.width, box[2] / page.width * image.width),
+            min(image.height, box[3] / page.height * image.height),
+        ]
+        # 1ピクセルより細い画像も、少なくとも1ピクセルを切り出す。
+        x0, y0, x1, y1 = map(int, px)
+        crop = image.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
+        filename = f'p{record["pdf_page"]:04d}_ocr{index + 1:02d}.png'
+        target = run / "images" / filename
+        try:
+            if ocr_mode == "tables" and not image_grid(crop):
+                continue
+
+            # 罫線は元の画像で調べ、文字は罫線を薄くした画像で読む。
+            result = recognize_crop(crop, target, ocr_config)
+            sx = (box[2] - box[0]) / crop.width
+            sy = (box[3] - box[1]) / crop.height
+            words = [
+                {**w, "bbox": scale_bbox(w["bbox"], sx, sy, (box[0], box[1]))}
+                for w in result["words"]
+            ]
+            result.update(
+                {"bbox": box, "image": "images/" + filename, "words": words}
+            )
+            record["ocr_results"].append(result)
+            if tables_enabled:
+                add_image_tables(crop, words, box, sx, sy, record)
+
+            # PDFの図形から直接読めたグラフは、ここで重ねて追加しない。
+            if charts_enabled and not record["charts"]:
+                rects = [
+                    {"bbox": scale_bbox(r["bbox"], sx, sy, (box[0], box[1]))}
+                    for r in raster_bar_rectangles(crop)
+                ]
+                record["charts"].extend(
+                    extract_bar_charts(
+                        rects, words, page.width, page.height, captions, "ocr"
+                    )
+                )
+        except Exception as exc:
+            record["warnings"].append("ocr_failed")
+            record["errors"].append(f"OCR: {type(exc).__name__}: {exc}")
+        finally:
+            crop.close()
+
+
+def recognize_crop(crop, target: Path, ocr_config: dict) -> dict:
+    """原画像と文字認識用の画像を別々に保存して、後から見比べられるようにする。"""
+    crop.save(target)
+    prepared = prepare_ocr_image(crop)
+    prepared_path = target.with_name(target.stem + "_prepared.png")
+    try:
+        prepared.save(prepared_path)
+    finally:
+        prepared.close()
+    result = read_image(prepared_path, ocr_config)
+    result["ocr_input"] = "images/" + prepared_path.name
+    return result
+
+
+def add_image_tables(crop, words, box, sx, sy, record):
+    """画像内の罫線に沿って文字をマスに入れ、表の位置をPDF上の座標に戻す。"""
+    # 例　左端が100で横倍率が0.5の切り抜きなら、PDFの位置110は画像の20ピクセル目。
+    pixel_words = [
+        {
+            **w,
+            "bbox": [
+                (w["bbox"][0] - box[0]) / sx,
+                (w["bbox"][1] - box[1]) / sy,
+                (w["bbox"][2] - box[0]) / sx,
+                (w["bbox"][3] - box[1]) / sy,
+            ],
+        }
+        for w in words
+    ]
+    for table in extract_image_tables(crop, pixel_words):
+        table["bbox"] = scale_bbox(table["bbox"], sx, sy, (box[0], box[1]))
+        # PDFの罫線から同じ表が見つかっていれば、二重に登録しない。
+        already_found = any(
+            sum(abs(a - b) for a, b in zip(table["bbox"], other["bbox"])) < TABLE_EDGE_TOLERANCE
+            for other in record["table_candidates"]
+        )
+        if not already_found:
+            record["table_candidates"].append(table)
+
+
+def scale_bbox(box, sx, sy, offset=(0, 0)):
+    """画像上の範囲を、倍率と開始位置を使ってPDF上の範囲に変換します。
+    boxは[左, 上, 右, 下]、sx・syは横・縦の倍率、offsetは切り出し元の位置です。"""
+    return [
+        round(box[0] * sx + offset[0], 2),
+        round(box[1] * sy + offset[1], 2),
+        round(box[2] * sx + offset[0], 2),
+        round(box[3] * sy + offset[1], 2),
+    ]
+
+
 def overlaps(a, b):
     """同じ文字列が別の行にある場合は残す。面積が半分以上重なる場合だけ照合。"""
-    width = max(0, min(a[2],b[2]) - max(a[0],b[0]))
-    height = max(0, min(a[3],b[3]) - max(a[1],b[1]))
-    smaller = min((box[2]-box[0])*(box[3]-box[1]) for box in (a,b))
+    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((box[2] - box[0]) * (box[3] - box[1]) for box in (a, b))
     return smaller > 0 and width * height >= smaller * .5
 
 
@@ -906,7 +971,7 @@ def merge_ocr_lines(record):
         text = ocr_line_key(line["text"])
         if not text:
             continue
-        if any(ocr_line_key(prev["text"]) == text and overlaps(prev["bbox"],line["bbox"])
+        if any(ocr_line_key(prev["text"]) == text and overlaps(prev["bbox"], line["bbox"])
                for prev in seen):
             duplicates += 1
             continue
@@ -952,11 +1017,93 @@ def build_ocr_lines(record):
             )
     lines.sort(key=lambda l: (l["bbox"][1], l["bbox"][0]))
     for i, line in enumerate(lines):
-        line["line_id"] = f'p{record["pdf_page"]:04d}-ocr{i+1:04d}'
+        line["line_id"] = f'p{record["pdf_page"]:04d}-ocr{i + 1:04d}'
     return lines
 
 
-# ── 4　表とグラフのCSV保存 ────────────────────────────────
+# ============================================================
+# 8. ファイルの保存と処理結果の集計
+# ============================================================
+
+
+def write_json(path, value):
+    """辞書や一覧を、日本語を読めるJSONファイルとして保存します。"""
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def save_results(run: Path, records: list[dict]) -> None:
+    """画面用のJSON、1行1ページのJSONL、本文、表とグラフのCSVを書き出す。"""
+    write_csv_exports(run, records)
+    write_json(run / "pages.json", records)
+    with (run / "pages.jsonl").open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    with (run / "extracted.txt").open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(
+                f"\n===== PDF {record['pdf_page']} / 紙面 {record['printed_page'] or '不明'} =====\n{record['text']}\n"
+            )
+
+
+def build_summary(document, records, options, ocr_config, started) -> dict:
+    """処理した件数と、読み取りエラーがあったページをまとめる。"""
+    counts = Counter(w for record in records for w in set(record["warnings"]))
+    summary = {
+        "schema_version": SCHEMA_VERSION,
+        "document_id": document.document_id,
+        "source_file": document.source.name,
+        "source_sha256": document.document_id.removeprefix("sha256:"),
+        "source_bytes": document.source.stat().st_size,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "pdf_total_pages": document.total_pages,
+        "selected_pages": [i + 1 for i in document.selected],
+        "processed_pages": len(records),
+        "successful_pages": sum("page_error" not in r["warnings"] for r in records),
+        "error_pages": [
+            r["pdf_page"] for r in records if "page_error" in r["warnings"]
+        ],
+        "text_characters": sum(len(r["text"]) for r in records),
+        "printed_pages_detected": sum(
+            r["printed_page"] is not None for r in records
+        ),
+        "heading_candidates": sum(len(r["heading_candidates"]) for r in records),
+        "table_candidates": sum(len(r["table_candidates"]) for r in records),
+        "charts": sum(len(r["charts"]) for r in records),
+        "chart_values": sum(
+            sum(i["value"] is not None for i in c["items"])
+            for r in records
+            for c in r["charts"]
+        ),
+        "estimated_chart_values": sum(
+            i.get("estimated_value") is not None
+            for r in records for c in r["charts"] for i in c["items"]
+        ),
+        "ocr_pages": sum(bool(r["ocr_results"]) for r in records),
+        "ocr_regions": sum(len(r["ocr_results"]) for r in records),
+        "ocr_duplicates": sum(r.get("ocr_duplicates", 0) for r in records),
+        "vision_pages": sum(bool(r["vision"]) for r in records),
+        "ocr_environment": ocr_config,
+        "warning_counts": dict(counts),
+        "warning_labels": WARNING_LABELS,
+        "settings": {
+            "profile": options.profile,
+            "tables": options.tables,
+            "ocr": options.ocr_mode,
+            "charts": options.charts,
+            "vision_model": options.vision_model,
+        },
+        "elapsed_seconds": round(time.perf_counter() - started, 2),
+        "verification": "Automatic candidates only; compare important passages with original PDF.",
+    }
+    summary["pages_with_processing_errors"] = [
+        r["pdf_page"]
+        for r in records
+        if r["errors"] or (r.get("vision") or {}).get("status") == "error"
+    ]
+    return summary
+
 
 def write_csv_exports(run, records):
     """グラフと表をExcelでも開けるCSVに保存します。
@@ -1043,7 +1190,10 @@ def write_csv_exports(run, records):
                         )
 
 
-# ── 5　コマンドで操作するときの入口 ────────────────────────────────
+# ============================================================
+# 9. コマンドから実行する場合の入口
+# ============================================================
+
 
 def main():
     """起動引数を読み取り、PDF読み取りを実行します。終了コードで成功・失敗を伝えます。"""
