@@ -17,7 +17,7 @@
 
 【白書を使って処理を追う例】
     309ページの「131職種」は第3章、15ページの実質GDPは第5章、
-    162ページの女性研究者数と割合は第6章を参照する。
+    162ページの女性研究者数と割合は第6章、17・18ページの折れ線は standalone_lines を参照する。
     画像AI（第8章）は任意。通常の文字認識や図形の計算だけでも実行できる。
 """
 from contextlib import contextmanager
@@ -841,10 +841,11 @@ def _periods(frame, words, context):
     return periods
 
 
-def _legend(page, frame, words):
+def _legend_entries(page, frame, words):
     """グラフ下の色見本と、すぐ右にある項目名を組にします。"""
     bars, lines = {}, {}
-    for obj in page.rects + page.lines:
+    # PDF内の描画順が凡例の並びと違う場合も、画面では左から順に列を並べる。
+    for obj in sorted(page.rects + page.lines, key=lambda shape: shape["x0"]):
         if not (frame["bottom"] + 12 < obj["top"] < frame["bottom"] + 56
                 and frame["x0"] < obj["x0"] < frame["x1"]
                 and 6 < obj["width"] < 28 and obj["height"] < 12):
@@ -863,6 +864,15 @@ def _legend(page, frame, words):
             if color is None or color in target:
                 return
             target[color] = names[0]
+    return bars, lines
+
+
+def _legend(page, frame, words):
+    """複合グラフは、複数の棒と1本の折れ線がそろったときだけ読む。"""
+    keys = _legend_entries(page, frame, words)
+    if not keys:
+        return
+    bars, lines = keys
     names = list(bars.values()) + list(lines.values())
     if len(lines) == 1 and len(bars) >= 2 and len(set(names)) == len(names):
         return bars, next(iter(lines.items()))
@@ -1387,8 +1397,200 @@ def shared_row_charts(rects, words, titles):
             yield from cols
 
 
+# 折れ線だけの図を読む。横軸の区切り、縦軸の目盛り、線の色を照合する。
+# 白書17ページには点ごとの数字がある。18ページは数字がなく、点の高さを使う。
+def line_axis(page, frame, words):
+    """横の目盛り線と左端の数値を照合し、縦位置を数値に変換できるか確かめる。"""
+    left, top, right, bottom = (frame[k] for k in ("x0", "top", "x1", "bottom"))
+    levels = sorted({top, bottom} | {
+        line["top"] for line in page.lines
+        if line["stroke"] and line["height"] < .1 and line["width"] >= .95 * frame["width"]
+        and abs(line["x0"] - left) < 3 and abs(line["x1"] - right) < 1
+        and top + 1 < line["top"] < bottom - 1
+    })
+    if len(levels) < 4:
+        return
+    ticks = []
+    for y in levels:
+        labels = [number(w["text"].replace("−", "-")) for w in words
+                  if 0 < left - w["bbox"][2] < 9 and abs(center(w["bbox"])[1] - y) < 4]
+        if len(labels) != 1 or labels[0] is None:
+            return
+        ticks.append(float(labels[0]))
+    if ticks[0] <= ticks[-1] or 0 not in ticks:
+        return
+    scale = (bottom - top) / (ticks[0] - ticks[-1])
+    zero = top + ticks[0] * scale
+    if any(abs(zero - value * scale - y) > .5 for value, y in zip(ticks, levels)):
+        return
+    # 右にも数値の軸がある図は、別の読み取り方式に任せる。
+    if any(0 < w["bbox"][0] - right < 9 and top <= center(w["bbox"])[1] <= bottom + 4
+           and number(w["text"]) is not None for w in words):
+        return
+    return zero, scale
+
+
+def line_periods(page, frame, context):
+    """横軸の小さな縦線で区切る。最後の年が途中までの図にも対応する。"""
+    left, right, bottom = frame["x0"], frame["x1"], frame["bottom"]
+    ticks = sorted({left, right} | {
+        line["x0"] for line in page.lines
+        if line["stroke"] and line["width"] < .1 and 1 < line["height"] < 6
+        and abs(line["bottom"] - bottom) < .3 and left + 1 < line["x0"] < right - 1
+    })
+    count = len(ticks) - 1
+    step = (right - left) / count
+    if count < 3 or step < 3 or any(abs(x - left - i * step) > .4 for i, x in enumerate(ticks)):
+        return
+    # 同じ場所に「24」が二重に描かれていると「2244」になる。重なる文字だけ除く。
+    chars = {(round(c["x0"], 2), c["text"]): c for c in page.chars
+             if 0 < c["top"] - bottom < 10 and left < c["x0"] < right + 20}
+    text = "".join(digit for _, digit in sorted(chars))
+    if not re.fullmatch(r"\d+[（(]年[）)]", text):
+        return
+    # 年ラベルは数字の間隔で分ける。図の外の本文にある西暦と照合する。
+    labels = []
+    for (x, digit), char in sorted(chars.items()):
+        if not digit.isdigit():
+            break
+        if not labels or x - labels[-1][1] > 1:
+            labels.append([x, char["x1"], digit])
+        else:
+            labels[-1][1] = char["x1"]
+            labels[-1][2] += digit
+    if len(labels) < 3 or any(len(s) not in (2, 4) for _, _, s in labels):
+        return
+    years = {int(y) for y in re.findall(r"((?:19|20)\d{2})年", context)}
+    starts = {y - i for i, (_, _, s) in enumerate(labels) for y in years if str(y).endswith(s)}
+    if len(labels[0][2]) == 4:
+        starts = {int(labels[0][2])}
+    if len(starts) != 1:
+        return
+    first = starts.pop()
+    per_year = next((n for n in (1, 4) if (len(labels)-1)*n < count <= len(labels)*n), None)
+    if not per_year:
+        return
+    points = []
+    for i, (x0, x1, s) in enumerate(labels):
+        start, end = i * per_year, min(count, (i + 1) * per_year)
+        if not str(first + i).endswith(s) or abs((x0 + x1 - ticks[start] - ticks[end]) / 2) > min(3, step * .45):
+            return
+        for j in range(start, end):
+            # 年しか記載されていない場合は、月を推測せず左からの順番を示す。
+            suffix = "" if per_year == 1 else f" {j - start + 1}点目"
+            points.append(((ticks[j] + ticks[j+1]) / 2, f"{first+i}年{suffix}"))
+    return points
+
+
+def line_heights(page, frame, color, centers):
+    """実線も破線も、隣の区間と接する両端だけがデータの点。途中の切れ目は数えない。"""
+    segments = sorted(sorted(line["pts"]) for line in page.lines
+                      if line["stroke"] and line["stroking_color"] == color
+                      and frame["top"] - .1 <= line["top"] <= line["bottom"] <= frame["bottom"] + .1
+                      and frame["x0"] <= line["x0"] < line["x1"] <= frame["x1"])
+    heights = []
+    pos = 0
+    for left, right in zip(centers, centers[1:]):
+        begin = pos
+        while pos < len(segments) and segments[pos][0][0] < right - .02:
+            pos += 1
+        parts = segments[begin:pos]
+        if not parts:
+            return
+        (x0, y0), (x1, y1) = parts[0][0], parts[-1][1]
+        if abs(x0 - left) > .02 or abs(x1 - right) > .02 or (heights and abs(heights[-1] - y0) > .1):
+            return
+        # 破線の全ての断片が同一直線上にあり、大きく欠落していないことを確認する。
+        for a, b in parts:
+            for x, y in (a, b):
+                if abs((y-y0)*(x1-x0) - (x-x0)*(y1-y0)) > .05 * (x1-x0):
+                    return
+        if any(not -.01 <= b[0]-a[0] <= 1.5 for (_, a), (b, _) in zip(parts, parts[1:])):
+            return
+        if not heights:
+            heights.append(y0)
+        heights.append(y1)
+    if pos == len(segments):
+        return heights
+
+
+def line_chart_items(page, frame, words, legend, periods, axis, unit):
+    """各点の上にある印字を優先する。数字がない図に限り、目盛りから概算する。"""
+    zero, scale = axis
+    labels = [w for w in words if frame["x0"] < center(w["bbox"])[0] < frame["x1"]
+              and frame["top"] < center(w["bbox"])[1] < frame["bottom"] and number(w["text"]) is not None]
+    # 高さのわずかなずれで大きく値が変わる図では、印字なしの推定を避ける。
+    if not labels and (scale < 2 or unit != "％pt"):
+        return
+    used, items = set(), []
+    for color, name in legend.items():
+        heights = line_heights(page, frame, color, [x for x, _ in periods])
+        if not heights:
+            return
+        for (x, label), y in zip(periods, heights):
+            value = (zero - y) / scale
+            item = dict(label=label, series=name, kind="line", unit=unit, verified=False,
+                        x=round(x, 3), y_range=[round(y, 3)] * 2)
+            if labels:
+                hits = [i for i, w in enumerate(labels) if abs(center(w["bbox"])[0] - x) < 2
+                        and 0 < y - center(w["bbox"])[1] < 13
+                        and abs(float(number(w["text"])) - value) < 1.1]
+                if len(hits) != 1 or hits[0] in used:
+                    return
+                used.add(hits[0])
+                w = labels[hits[0]]
+                item.update(value=number(w["text"]), printed_value=w["text"],
+                            value_source="pdf_text", value_bbox=w["bbox"])
+            else:
+                estimate = round(value, 1)
+                item.update(value=estimate, printed_value=None, estimated_value=estimate,
+                            value_source="pdf_geometry_estimate")
+            items.append(item)
+    if len(used) == len(labels):
+        return items
+
+
+def standalone_lines(page, words, titles, lines):
+    """凡例の線と同じ色をたどる。軸や年、系列が曖昧な場合は数値を出さない。"""
+    if not titles:
+        return
+    for frame in page.rects:
+        if not (frame["stroke"] and frame["width"] > page.width * .45 and frame["height"] > page.height * .15):
+            continue
+        captions = [t for t in titles if 0 < frame["top"] - t["bbox"][3] < 80]
+        if len(captions) != 1:
+            continue
+        unit_text = "".join(w["text"] for w in words
+                            if abs(w["bbox"][0] - frame["x0"]) < 45 and 5 < frame["top"] - w["bbox"][1] < 17)
+        unit = {"(万円/人)": "万円/人", "(DI,%pt)": "％pt"}.get(unicodedata.normalize("NFKC", unit_text))
+        if not unit:
+            continue
+        keys = _legend_entries(page, frame, words)
+        if not keys:
+            continue
+        bars, legend = keys
+        if bars or len(legend) < 2 or len(set(legend.values())) != len(legend):
+            continue
+        axis = line_axis(page, frame, words)
+        periods = line_periods(page, frame, "".join(l["text"] for l in lines))
+        if not axis or not periods:
+            continue
+        items = line_chart_items(page, frame, words, legend, periods, axis, unit)
+        if not items:
+            continue
+        estimated = items[0]["printed_value"] is None
+        yield {
+            "title": captions[0]["text"], "chart_type": "multi_line", "items": items,
+            "unit_text": [unit], "source": "pdf_geometry" if estimated else "pdf_text",
+            "method": "line_axis_and_legend", "verified": False,
+            "status": "estimated" if estimated else "extracted_unverified",
+            "bbox": [frame[k] for k in ("x0", "top", "x1", "bottom")],
+            "axis": {"zero_y": axis[0], "points_per_unit": axis[1]},
+        }
+
+
 def native_charts(page, lines):
-    """PDF内の長方形・文字・図の見出しを集め、棒グラフの判定に渡します。"""
+    """図の見出し、文字と図形を集め、グラフの種類に合う方法で読み取ります。"""
     rects = [
         {
             "bbox": [r[k] for k in ("x0", "top", "x1", "bottom")],
@@ -1406,6 +1608,7 @@ def native_charts(page, lines):
     if combined:
         return combined
     charts = list(donut_percentages(page, words, titles, lines))
+    charts.extend(standalone_lines(page, words, titles, lines))
     charts.extend(category_bars(rects, words, titles, lines))
     charts.extend(shared_row_charts(rects, words, titles))
     resolved = {c["title"] for c in charts}

@@ -76,7 +76,7 @@ WARNING_LABELS = {
     "ocr_failed": "画像の文字認識で問題が発生しました。取得済みの本文は保存しています。",
     "ocr_review": "画像から文字を認識しました。数字・固有名詞・読み順は原文と照合してください。",
     "chart_review": "グラフの項目と印字値を抽出しました。未読の値は空欄です。原文で確認してください。",
-    "chart_estimate": "折れ線と積み上げ棒は、目盛りと図形から求めた概算です。引用前に元の統計を確認してください。",
+    "chart_estimate": "「概算」と表示した値は、目盛りと図形から求めています。引用前に元の統計を確認してください。",
     "chart_unresolved": "図の見出しがありますが、数値を取り出せませんでした。原文や画像AIの結果を確認してください。",
     "vision_review": "ローカル画像AIの読み取り結果です。誤読や推測が含まれ得るため、別欄に保存しています。",
     "vision_failed": "ローカル画像AIの処理に失敗しました。本文・OCRなどの結果は保存しています。",
@@ -635,6 +635,8 @@ def read_ruled_tables(page, record: dict) -> None:
             if (
                 len(rows) < 2
                 or max((len(row) for row in rows), default=0) < 2
+                # 目盛り線だけでも表に見える。表全体が空の場合だけ除外し、途中の空欄は残す。
+                or not any((cell or "").strip() for row in rows for cell in row)
             ):
                 continue
             record["table_candidates"].append(

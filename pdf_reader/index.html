@@ -101,7 +101,7 @@ th { background:#eee8f7}
 .quarters td:first-child {background:#f7f5fa}
 .quarters :is(td,th):first-child {position:sticky; left:0; z-index:1; text-align:left}
 .quarters th:first-child {z-index:3}
-.quarters td:nth-child(2) {background:#eaf6fc; font-weight:600; color:#114f70}
+.quarters:not(.lines) td:nth-child(2) {background:#eaf6fc; font-weight:600; color:#114f70}
 .quarters tr:hover td {background:#f0ebfa}
 tr:nth-child(even) { background:#faf8fc}
 .metrics { flex-wrap:wrap; gap:20px}
@@ -176,8 +176,7 @@ tr:nth-child(even) { background:#faf8fc}
 <div class="tabs" role="tablist">
 <button data-tab="text" role="tab" aria-selected="true" class="active">本文</button>
 <button data-tab="headings" role="tab" aria-selected="false">見出し候補</button>
-<button data-tab="tables" role="tab" aria-selected="false">表候補</button>
-<button data-tab="charts" role="tab" aria-selected="false">グラフ</button>
+<button data-tab="figures" role="tab" aria-selected="false">表・グラフ</button>
 <button data-tab="ocr" role="tab" aria-selected="false">画像の文字</button>
 <button data-tab="vision" role="tab" aria-selected="false">画像AI</button>
 <button data-tab="excluded" role="tab" aria-selected="false">余白</button>
@@ -359,7 +358,7 @@ function renderTab() {
     } = record;
     text = JSON.stringify(metadata, null, 2);
   }
-  if (["tables", "charts", "vision"].includes(currentTab)) {
+  if (["figures", "vision"].includes(currentTab)) {
     renderStructured();
     return;
   }
@@ -398,17 +397,29 @@ function grid(rows, headers = null, parent = $("content")) {
   wrap.append(table);
   parent.append(wrap);
 }
-// 1行を1四半期にまとめ、折れ線と各色の棒を同じ行で比較できるようにします。
-function showEstimates(chart) {
+// 年や時点を行、凡例の項目を列にする。印字値と概算値の違いを明記する。
+function showTimeSeries(chart) {
+  const composite = chart.chart_type === "quarterly_line_and_stack";
+  const estimated = chart.source === "pdf_geometry";
+  const multiple = chart.items.some(item => item.label.includes("点目"));
   const rows = new Map(),
     series = new Set();
   for (const item of chart.items) {
     series.add(item.series);
     if (!rows.has(item.label)) rows.set(item.label, new Map());
-    rows.get(item.label).set(item.series, item.estimated_value);
+    const value = estimated ? item.estimated_value?.toFixed(1) : item.printed_value;
+    rows.get(item.label).set(item.series, value ?? "—");
   }
-  const line = chart.items.find(item => item.kind === "line");
-  paragraph("概算値 · 折れ線（" + line.series + "）は％、積み上げ棒の寄与度は％ポイントです。図形の位置から小数第1位まで計算しています。引用前に元の統計を確認してください。");
+  if (composite) {
+    const line = chart.items.find(item => item.kind === "line");
+    paragraph("概算値 · 折れ線（" + line.series + "）は％、積み上げ棒の寄与度は％ポイントです。引用前に元の統計を確認してください。");
+  } else {
+    const unit = chart.items[0].unit;
+    paragraph(estimated
+      ? "折れ線 · 概算値（" + unit + "）　点ごとの印字がないため、目盛りと線の高さから計算しました。"
+      : "折れ線 · 印字値（" + unit + "）　各点の上の数字を、線の色と年に合わせて並べました。");
+    if (multiple) paragraph("「1点目」から順に、その年の左の点から表示します。月は特定していません。");
+  }
   const filter = document.createElement("label");
   filter.textContent = "表示する年　";
   const select = document.createElement("select");
@@ -417,16 +428,17 @@ function showEstimates(chart) {
   filter.append(select);
   $("content").append(filter);
   const slot = document.createElement("div");
-  slot.className = "quarters";
+  slot.className = composite ? "quarters" : "quarters lines";
   $("content").append(slot);
   function draw() {
     const data = [];
     for (const [label, values] of rows) {
       if (!label.startsWith(select.value)) continue;
-      data.push([label, ...[...series].map(key => values.get(key)?.toFixed(1) ?? "—")]);
+      data.push([label, ...[...series].map(key => values.get(key) ?? "—")]);
     }
     slot.replaceChildren();
-    grid(data, ["四半期", ...series], slot);
+    const period = composite ? "四半期" : multiple ? "年・順番" : "年";
+    grid(data, [period, ...series], slot);
   }
   select.addEventListener("change", draw);
   draw();
@@ -474,21 +486,18 @@ function showDonut(chart) {
 function renderStructured() {
   $("content").replaceChildren();
   $("content").scrollTop = 0;
-  if (currentTab === "tables") {
-    paragraph("セルの対応・結合セル・注記を原文で確認してください。空欄は自動で埋めません。");
-    if (!record.table_candidates.length) paragraph("表候補なし。罫線のない表や複雑な表は、画像AIによる補助も利用できます。");
-    record.table_candidates.forEach((t, i) => {
-      paragraph(`表 ${i + 1} · ${t.method === "image_grid_and_ocr" ? "画像の罫線とOCR" : "PDFの罫線"} · 要確認`, "h3");
-      if (t.vertical_cells?.length) paragraph("縦書きの読み順を整えたセル　" + t.vertical_cells.length + "件");
-      grid(t.rows);
-    });
-  }
-  if (currentTab === "charts") {
-    if (!record.charts?.length) paragraph("このページで数値を取り出せたグラフはありません。図の原文・画像の文字・画像AIを確認してください。");
-    (record.charts || []).forEach((c, i) => {
+  if (currentTab === "figures") {
+    // 古い保存結果にも、グラフの目盛りを表と誤認した空のマス目がある。
+    const tables = (record.table_candidates || []).filter(t =>
+      t.rows.some(row => row.some(cell => String(cell ?? "").trim())));
+    const charts = record.charts || [];
+    if (!tables.length && !charts.length) {
+      paragraph("このページでは表やグラフの数値を取り出せませんでした。原文や「画像の文字」を確認してください。");
+    }
+    charts.forEach((c, i) => {
       paragraph(c.title || `グラフ ${i + 1}`, "h3");
-      if (c.chart_type === "quarterly_line_and_stack") {
-        showEstimates(c);
+      if (["quarterly_line_and_stack", "multi_line"].includes(c.chart_type)) {
+        showTimeSeries(c);
         return;
       }
       const axis = c.axis === "left" ? "左軸" : c.axis === "right" ? "右軸" : "";
@@ -512,7 +521,15 @@ function renderStructured() {
       });
       grid(rows, ["項目", "印字値", "単位", ...(convert ? ["人数に換算"] : [])]);
     });
-    (record.figures || []).forEach(f => paragraph(`図の見出し: ${f.title}`));
+    for (const figure of record.figures || []) {
+      if (!charts.some(c => c.title === figure.title)) paragraph("図の見出し　" + figure.title);
+    }
+    tables.forEach((t, i) => {
+      paragraph(`表 ${i + 1} · ${t.method === "image_grid_and_ocr" ? "画像の罫線とOCR" : "PDFの罫線"} · 要確認`, "h3");
+      if (i === 0) paragraph("元の表と見比べて、見出しや空欄の位置を確認してください。");
+      if (t.vertical_cells?.length) paragraph("縦書きの読み順を整えたセル　" + t.vertical_cells.length + "件");
+      grid(t.rows);
+    });
   }
   if (currentTab === "vision") {
     const v = record.vision;
