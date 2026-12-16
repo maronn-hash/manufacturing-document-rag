@@ -1589,6 +1589,389 @@ def standalone_lines(page, words, titles, lines):
         }
 
 
+# 年別の積み上げ棒と折れ線、月別の指数を読む。
+# 年度や単位の異なる図を混ぜないように、図の枠と目盛りを先に確認する。
+def series_frame(page, caption, end):
+    """外枠が長方形でなく、4本の線で描かれている場合も扱う。"""
+    top = caption["bbox"][3]
+    frames = [r for r in page.rects if r["stroke"] and r["width"] > page.width * .5
+              and r["height"] > 100 and top < r["top"] < top + 70 and r["bottom"] < end]
+    if len(frames) == 1:
+        return frames[0]
+    grid = [r for r in page.lines if r["stroke"] and r["height"] < .1
+            and r["width"] > page.width * .5 and top < r["top"] < end]
+    if len(grid) < 5:
+        return
+    first = min(grid, key=lambda r: r["top"])
+    levels = [r["top"] for r in grid if abs(r["x0"]-first["x0"]) < 1 and abs(r["x1"]-first["x1"]) < 1]
+    if len(levels) >= 5 and first["top"] < top + 70:
+        return dict(first, bottom=max(levels), height=max(levels) - first["top"])
+
+
+def scale_from_ticks(frame, words, right=False):
+    """上下の目盛りから縮尺を求め、中間の数字も同じ間隔で並ぶか確認する。"""
+    ticks = []
+    for word in words:
+        box = word["bbox"]
+        distance = box[0]-frame["x1"] if right else frame["x0"]-box[2]
+        y = center(box)[1]
+        value = number(word["text"].replace("−", "-"))
+        if 0 < distance < 8 and frame["top"]-2 < y < frame["bottom"]+4 and value is not None:
+            ticks.append((y, float(value)))
+    ticks.sort()
+    if len(ticks) < 4 or ticks[0][1] <= ticks[-1][1]:
+        return
+    scale = frame["height"] / (ticks[0][1] - ticks[-1][1])
+    zero = frame["top"] + ticks[0][1] * scale
+    # 数字の中心は目盛り線より少し下にある。位置のずれが一定のときだけ採用。
+    if any(abs(zero - value * scale - y) > 4 for y, value in ticks):
+        return
+    return zero, scale
+
+
+def series_dates(frame, words, context, monthly):
+    """横軸の年と月を読み、2桁の年は本文や出典の西暦と照合する。"""
+    axis = [(w["bbox"][0], unicodedata.normalize("NFKC", w["text"]))
+                  for w in words if frame["x0"]-2 < w["bbox"][0] < frame["x1"]+10
+                  and 0 < w["bbox"][1] - frame["bottom"] < 17]
+    if not any("(年)" in text for _, text in axis):
+        return
+    years, months = [], []
+    for word in words:
+        x, y = word["bbox"][:2]
+        offset = y-frame["bottom"]
+        if not (frame["x0"]-2 < x < frame["x1"] and 0 < offset < 17):
+            continue
+        text = unicodedata.normalize("NFKC", word["text"]).split("(")[0]
+        if text.isdigit():
+            (months if monthly and offset < 9 else years).append((x, text))
+    years.sort()
+    anchors = {int(s) for s in re.findall(r"((?:19|20)\d\d)年", context)}
+    starts = {year-i for year in anchors for i, (_, label) in enumerate(years) if str(year).endswith(label)}
+    if len(years) < 3 or len(starts) != 1:
+        return
+    start = starts.pop()
+    if any(len(s) not in (2, 4) or not str(start+i).endswith(s) for i, (_, s) in enumerate(years)):
+        return
+    count = len(years)
+    if monthly:
+        # 1・4・7・10月を繰り返し、翌年の1月で終わる図。月数と線の点数も照合する。
+        if [int(s) for _, s in sorted(months)] != [1,4,7,10]*(count-1)+[1]:
+            return
+        count = 12*(count-1)+1
+    step = frame["width"]/count
+    for i, (x, _) in enumerate(years):
+        anchor = min(12*i+6, count-.5) if monthly else i+.5
+        if abs(frame["x0"] + anchor*step - x - 4) > 4:
+            return
+    dates = [f"{start+i//12}年{i%12+1}月" if monthly else f"{start+i}年" for i in range(count)]
+    centers = [frame["x0"] + (i+.5)*step for i in range(count)]
+    return dates, centers
+
+
+def series_value(label, name, kind, unit, x, top, bottom, value, printed):
+    """高さから計算した値を印字値と混同しない。原文と一致する候補が一つだけなら印字を使う。"""
+    item = dict(label=label, series=name, kind=kind, unit=unit, verified=False, x=round(x, 3),
+                y_range=[round(top, 3), round(bottom, 3)], printed_value=None)
+    if value is None:
+        return dict(item, value=None, value_source="unread")
+    matches = []
+    for word, numeric in printed:
+        px, py = center(word["bbox"])
+        if abs(x-px) <= 3 and abs(numeric-value) <= .055 and top-4 < py < bottom+5:
+            matches.append(word)
+    if len(matches) == 1:
+        word = matches[0]
+        return dict(item, value_source="pdf_text", printed_value=word["text"],
+                    value_bbox=word["bbox"], value=number(word["text"].replace("−", "-")))
+    estimate = round(value, 1) or 0.0
+    return dict(item, value_source="pdf_geometry_estimate", estimated_value=estimate, value=estimate)
+
+
+def annual_bars(page, frame, colors, x, spacing, zero):
+    """年の中央にある各色の棒を探す。別の位置にある注記や引き出し線を除く。"""
+    bars = defaultdict(list)
+    for rect in page.rects:
+        color = rect.get("non_stroking_color")
+        if not rect["fill"] or color not in colors or not spacing*.4 < rect["width"] < spacing*.85:
+            continue
+        if (abs((rect["x0"]+rect["x1"])/2-x) < .4
+                and frame["top"]-.1 <= rect["top"] < rect["bottom"] <= frame["bottom"]+.1):
+            bars[colors[color]].append(rect)
+    result = {}
+    for name, shapes in bars.items():
+        # 数字の背景に同色の小さな長方形を重ねてある場合、外側の棒だけを使う。
+        rect = max(shapes, key=lambda r:r["width"])
+        if any(s is not rect and (s["width"] >= rect["width"] or s["top"] < rect["top"]-.1
+                                  or s["bottom"] > rect["bottom"]+.1) for s in shapes):
+            continue
+        top, bottom = rect["top"], rect["bottom"]
+        if top < zero - .7 and bottom > zero + .7:
+            continue
+        result[name] = (top, bottom, rect["height"] if bottom <= zero + .7 and (top + bottom)/2 < zero else -rect["height"])
+    return result
+
+
+def extended_charts(page, words, titles, lines):
+    """年別の複合図と月別の折れ線を、横軸の時点ごとに整理する。"""
+    context = "".join(line["text"] for line in lines)
+    for title in titles:
+        end = min((line["bbox"][1] for line in lines if line["bbox"][1] > title["bbox"][3]
+                   and re.match(r"^(?:資料|備考|出所)[：:]|^図\s*\d", line["text"])), default=page.height)
+        frame = series_frame(page, title, end)
+        if not frame:
+            continue
+        units = "".join(w["text"] for w in words if 4 < frame["top"] - w["bbox"][1] < 20
+                        and abs(w["bbox"][0]-frame["x0"]) < 35)
+        monthly = "平均値＝100" in units and "指数" in title["text"]
+        if not monthly and "（兆円）" not in units:
+            continue
+        keys = _legend_entries(page, frame, words)
+        axis = scale_from_ticks(frame, words)
+        periods = series_dates(frame, words, context, monthly)
+        if not (keys and axis and periods):
+            continue
+        bars, curves = keys
+        if not curves or (monthly and bars) or (not monthly and len(bars) < 2):
+            continue
+        dates, xs = periods
+        zero, scale = axis
+        unit = "指数" if monthly else "兆円"
+        printed = []
+        if not monthly:
+            for w in words:
+                s = number(w["text"].replace("−", "-"))
+                if s and re.fullmatch(r"-?\d+\.\d", s):
+                    printed.append((w, float(s)))
+        items = []
+        for color, name in curves.items():
+            heights = _line_points(page, frame, color, xs)
+            right = "右軸" in name
+            side = scale_from_ticks(frame, words, True) if right else axis
+            if not heights or not side or (right and "（％）" not in context):
+                break
+            for label, x, y in zip(dates, xs, heights):
+                value = (side[0]-y)/side[1]
+                items.append(series_value(label, name, "line", "％" if right else unit, x, y, y, value, printed))
+        if len(items) != len(curves)*len(xs):
+            continue
+        if bars:
+            for label, x in zip(dates, xs):
+                parts = annual_bars(page, frame, bars, x, xs[1]-xs[0], zero)
+                for name in bars.values():
+                    top, bottom, height = parts.get(name, (zero, zero, None))
+                    value = None if height is None else height/scale
+                    items.append(series_value(label, name, "stack", unit, x, top, bottom, value, printed))
+        yield {
+            "title": title["text"], "chart_type": "monthly_index" if monthly else "annual_stack",
+            "method": "axis_and_legend", "items": items, "source": "pdf_geometry",
+            "status": "partial" if any(i["value"] is None for i in items) else "estimated",
+            "unit_text": [units], "verified": False,
+            "bbox": [frame[k] for k in ("x0","top","x1","bottom")],
+        }
+
+
+# 色や年度で区別する比較グラフ。数字の左右位置だけでなく棒の長さとも照合する。
+def percent_legends(rects, words):
+    """四角い色見本のすぐ右から系列名を読む。同じ色が複数回現れたら保留する。"""
+    names = {}
+    for r in sorted(rects, key=lambda v: (round(v["top"]), v["x0"])):
+        if not (4 < r["height"] < 8 and abs(r["width"]-r["height"]) < .2):
+            continue
+        line = [w for w in words if 0 < w["bbox"][0]-r["x1"] < 7
+                and abs(center(w["bbox"])[1] - (r["top"]+r["bottom"])/2) < 4]
+        if len(line) == 1:
+            color = r["non_stroking_color"]
+            if color in names:
+                return {}
+            names[color] = line[0]["text"]
+    return names
+
+
+def bar_row_name(words, left, y, radius):
+    """行名が2行に折り返されている場合を含め、棒のすぐ左の文字を探す。"""
+    labels = [w for w in words if 0 < left-w["bbox"][2] < 10
+              and abs(center(w["bbox"])[1]-y) < radius and number(w["text"]) is None]
+    if len(labels) in (1, 2):
+        return "".join(w["text"] for w in sorted(labels, key=lambda w:w["bbox"][1]))
+
+
+def compare_bars(rects, words, names):
+    """積み上げ横棒ならマス内の印字、並列の横棒なら棒の先端の印字を照合する。"""
+    bars = [r for r in rects if r["non_stroking_color"] in names and 6 < r["height"] < 30
+            and r["width"] > .1 and abs(r["width"]-r["height"]) > .01]
+    rows = []
+    for bar in sorted(bars, key=lambda r:(r["top"],r["x0"])):
+        if not rows or bar["top"] > max(r["bottom"] for r in rows[-1]) + .2:
+            rows.append([])
+        rows[-1].append(bar)
+    for row in rows:
+        if len(row) < 2 or len({r["non_stroking_color"] for r in row}) != len(row):
+            continue
+        start = min(r["x0"] for r in row)
+        top, bottom = min(r["top"] for r in row), max(r["bottom"] for r in row)
+        label = bar_row_name(words, start, (top+bottom)/2, (bottom-top)/2+.8)
+        if not label:
+            continue
+        stacked = max(r["top"] for r in row)-top < .2
+        if stacked:
+            row.sort(key=lambda r:r["x0"])
+            if any(abs(a["x1"]-b["x0"]) > .4 for a,b in zip(row,row[1:])):
+                continue
+            width = row[-1]["x1"] - start
+            if width < 120:
+                continue
+        elif len(row) != len(names) or any(abs(r["x0"]-start) > .3 for r in row):
+            continue
+        for bar in row:
+            y = (bar["top"]+bar["bottom"])/2
+            def position_ok(w):
+                x, cy = center(w["bbox"])
+                if abs(cy-y) > min(4,bar["height"]*.48):
+                    return False
+                if stacked:
+                    return bar["x0"] <= x <= bar["x1"] and abs(float(w["text"])-bar["width"]*100/width) < .3
+                return 0 < w["bbox"][0]-bar["x1"] < 6
+            numbers = [w for w in words if re.fullmatch(r"\d{1,3}\.\d", w["text"]) and position_ok(w)]
+            if len(numbers)==1:
+                yield label, names[bar["non_stroking_color"]], numbers[0], bar, stacked
+
+
+def mirror_bars(rects, words):
+    """左右で調査年度が異なる図では中央の項目名を使い、棒のある側だけを読む。"""
+    years = sorted((center(w["bbox"])[0], w["text"]) for w in words if re.fullmatch(r"\d{4}年度",w["text"]))
+    if len(years) != 2 or years[0][1] == years[1][1]:
+        return
+    zeros = sorted(center(w["bbox"]) for w in words if w["text"] == "0")
+    if len(zeros) != 2 or abs(zeros[0][1]-zeros[1][1]) > 1:
+        return
+    left, right = zeros[0][0], zeros[1][0]
+    if not years[0][0] < left < right < years[1][0]:
+        return
+    for r in sorted(rects, key=lambda v:v["top"]):
+        side = 0 if abs(r["x1"]-left) < 1 else 1 if abs(r["x0"]-right) < 1 else None
+        if side is None or r["top"] < zeros[0][1]:
+            continue
+        same = [w for w in words if abs(center(w["bbox"])[1]-(r["top"]+r["bottom"])/2) < 4]
+        middle = [w["text"] for w in same if left < center(w["bbox"])[0] < right]
+        values = [w for w in same if re.fullmatch(r"\d{1,3}\.\d",w["text"])
+                  and 0 < (w["bbox"][0]-r["x1"] if side else r["x0"]-w["bbox"][2]) < 7]
+        if len(middle) == len(values) == 1:
+            yield middle[0], years[side][1], values[0], r, False
+
+
+def grouped_percentages(page, words, titles, lines):
+    """図ごとに色見本や年度が一致した印字値をまとめる。読めないセルは未読のまま残す。"""
+    for title in titles:
+        top = title["bbox"][3]
+        end = min((line["bbox"][1] for line in lines if line["bbox"][1] > top
+                   and re.match(r"^(?:資料|備考|出所)[：:]|^図\s*\d", line["text"])), default=page.height)
+        region = [w for w in words if top < w["bbox"][1] < end]
+        shapes = [r for r in page.rects if r["fill"] and top < r["top"] < end and r["width"] < page.width*.75]
+        keys = percent_legends(shapes, region)
+        if not any("％" in w["text"] or "%" in w["text"] for w in region):
+            pair = paired_responses(title, region, shapes, keys, top, end)
+            if pair:
+                yield pair
+            continue
+        pie = labelled_pie(page, title, region)
+        if pie:
+            yield pie
+            continue
+        matches = list(compare_bars(shapes, region, keys) if len(keys)>=2 else mirror_bars(shapes, region))
+        if len(matches)<5 or len(set(name for _,name,*_ in matches))<2:
+            continue
+        scales = [r["width"]/float(w["text"]) for _,_,w,r,stack in matches if not stack and float(w["text"])>1]
+        scale = statistics.median(scales) if scales else None
+        items, seen = [], set()
+        for label, name, w, r, stack in matches:
+            if not stack and (not scale or abs(r["width"]/scale - float(w["text"])) > .3):
+                continue
+            if (label,name) in seen:
+                break
+            seen.add((label,name))
+            items.append(dict(label=label,series=name,unit="％",value=number(w["text"]),
+                              printed_value=w["text"],value_bbox=w["bbox"],value_source="pdf_text",
+                              verified=False,bar_bbox=[r[k] for k in ("x0","top","x1","bottom")]))
+        else:
+            if len(items)>=5 and len(set(i["series"] for i in items)) >= 2:
+                yield dict(title=title["text"],chart_type="grouped_percent",source="pdf_text",
+                           method="aligned_printed_values",status="partial",items=items,keep_original=True,
+                           unit_text=["％"],verified=False,bbox=[0,top,page.width,end])
+
+
+def labelled_pie(page, title, region):
+    """円の外にもラベルがある図。各割合のすぐ上の文字を、折り返しも含めて拾う。"""
+    values = [w for w in region if re.fullmatch(r"\d{1,3}\.\d[%％]",w["text"])]
+    if len(values)<4 or len(page.curves)<len(values) or abs(sum(float(number(w["text"])) for w in values)-100) > .5:
+        return
+    items = []
+    for value in values:
+        label = []
+        below = value["bbox"]
+        for _ in range(4):
+            above = [w for w in region if number(w["text"]) is None
+                     and 0 < below[1]-w["bbox"][1] < 10
+                     and abs(w["bbox"][3]-below[1]) < 2
+                     and (w["bbox"][0]-1 < center(below)[0] < w["bbox"][2]+1
+                          or abs(w["bbox"][2]-below[2]) < 3.5)]
+            if len(above)!=1:
+                break
+            label.insert(0,above[0])
+            below = above[0]["bbox"]
+        if not label:
+            return
+        item = printed_item(label[0], value)
+        item["label"] = "".join(w["text"] for w in label)
+        item["label_bboxes"] = [w["bbox"] for w in label]
+        items.append(item)
+    if len(set(i["label"] for i in items)) == len(items):
+        chart = printed_chart(title["text"], "pie", sorted(items,key=lambda i:-float(i["value"])))
+        chart["keep_original"] = True
+        return chart
+
+
+def paired_responses(title, region, shapes, names, top, end):
+    """2色の帯が左右に並ぶ比較図。二つの印字の合計と色の幅が一致した行を採用する。"""
+    if len(names)!=2:
+        return
+    first, second = names
+    rows = [r for r in shapes if r["non_stroking_color"] == first and r["height"]>10 and r["width"]>1]
+    if len(rows)<6:
+        return
+    starts = sorted({round(r["x0"]) for r in rows})
+    if len(starts)!=2 or starts[1]-starts[0]<100:
+        return
+    width = max(r["x1"]-starts[1] for r in shapes if r["non_stroking_color"] in names and r["height"]>10)
+    if width<90 or width>starts[1]-starts[0]:
+        return
+    items = []
+    for left in starts:
+        group = sorted([r for r in rows if round(r["x0"]) == left], key=lambda r:r["top"])
+        headers = [w["text"] for w in region if 0<group[0]["top"]-w["bbox"][1]<27
+                   and abs(center(w["bbox"])[0]-left-width/2)<5]
+        if len(headers)!=1:
+            return
+        for bar in group:
+            y = (bar["top"]+bar["bottom"])/2
+            parts = sorted((w["bbox"][1],w["text"]) for w in region
+                           if -2 < left-w["bbox"][2] < 11 and abs(center(w["bbox"])[1]-y)<bar["height"]*.76)
+            vals = sorted((w["bbox"][0],w) for w in region if left<center(w["bbox"])[0]<left+width+2
+                          and abs(center(w["bbox"])[1]-y)<3 and re.fullmatch(r"\d+\.\d",w["text"]))
+            if not parts or len(vals)!=2 or abs(sum(float(w["text"]) for _,w in vals)-100)>.1:
+                return
+            if abs(bar["width"]*100/width-float(vals[0][1]["text"]))>.6:
+                return
+            for key, (_,w) in zip((first,second),vals):
+                items.append(dict(label="".join(s for _,s in parts),series=headers[0]+" ／ "+names[key],
+                                  value=w["text"],printed_value=w["text"],unit=None,verified=False,
+                                  value_source="pdf_text",value_bbox=w["bbox"]))
+    if len({(i["label"],i["series"]) for i in items}) == len(items):
+        return dict(title=title["text"], chart_type="grouped_percent", source="pdf_text",
+                    method="paired_responses", status="extracted_unverified", items=items, keep_original=True,
+                    unit_text=[], unit_review=True, verified=False, bbox=[starts[0],top,starts[1]+width,end])
+
+
 def native_charts(page, lines):
     """図の見出し、文字と図形を集め、グラフの種類に合う方法で読み取ります。"""
     rects = [
@@ -1609,6 +1992,8 @@ def native_charts(page, lines):
         return combined
     charts = list(donut_percentages(page, words, titles, lines))
     charts.extend(standalone_lines(page, words, titles, lines))
+    charts.extend(extended_charts(page, words, titles, lines))
+    charts.extend(grouped_percentages(page, words, titles, lines))
     charts.extend(category_bars(rects, words, titles, lines))
     charts.extend(shared_row_charts(rects, words, titles))
     resolved = {c["title"] for c in charts}

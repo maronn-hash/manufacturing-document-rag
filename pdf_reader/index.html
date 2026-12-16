@@ -115,6 +115,17 @@ tr:nth-child(even) { background:#faf8fc}
 }
 .tabs button {padding-inline:9px}
 #pageErrors {color:#823911; background:#fff4df; padding:10px 14px; margin:10px 0 0; border-radius:8px; font-size:13px}
+#content .figurePanel {white-space:normal; margin:12px 0 18px; border:1px solid #dcd6ea; border-radius:9px; overflow:hidden}
+.figurePanel summary {cursor:pointer; padding:10px 14px; color:#533e7b; font-weight:600; background:#f6f4fb}
+.figurePanel canvas {width:100%; height:auto; vertical-align:middle}
+.figurePanel details div {white-space:pre-wrap; padding:12px; max-height:270px; overflow:auto}
+.figurePanel p {padding:10px}
+.comparison .tablewrap {max-height:390px; overflow:auto}
+.comparison :is(th,td) {min-width:108px; max-width:210px; overflow-wrap:anywhere}
+.comparison th {position:sticky; top:0; z-index:2}
+.comparison :is(th,td):first-child {position:sticky; left:0; min-width:130px; background:#f6f4fb}
+.comparison th:first-child {z-index:3}
+.quarters.lines th {white-space:normal; min-width:96px; max-width:165px; vertical-align:bottom}
 </style>
 </head>
 <body>
@@ -400,22 +411,29 @@ function grid(rows, headers = null, parent = $("content")) {
 // 年や時点を行、凡例の項目を列にする。印字値と概算値の違いを明記する。
 function showTimeSeries(chart) {
   const composite = chart.chart_type === "quarterly_line_and_stack";
-  const estimated = chart.source === "pdf_geometry";
+  const annual = chart.chart_type === "annual_stack";
+  const monthly = chart.chart_type === "monthly_index";
   const multiple = chart.items.some(item => item.label.includes("点目"));
   const rows = new Map(),
     series = new Set();
   for (const item of chart.items) {
-    series.add(item.series);
+    const column = annual ? item.series + "（" + item.unit + "）" : item.series;
+    series.add(column);
     if (!rows.has(item.label)) rows.set(item.label, new Map());
-    const value = estimated ? item.estimated_value?.toFixed(1) : item.printed_value;
-    rows.get(item.label).set(item.series, value ?? "—");
+    let value = item.printed_value;
+    if (item.estimated_value != null) value = (annual ? "約" : "") + item.estimated_value.toFixed(1);
+    rows.get(item.label).set(column, value ?? "—");
   }
-  if (composite) {
+  if (annual) {
+    paragraph("折れ線と積み上げ棒　「約」は高さから求めた概算値、数字だけの欄は印字値、「—」は未読です。");
+  } else if (monthly) {
+    paragraph("月別指数 · 概算値（" + chart.unit_text[0] + "）　線の高さから計算しました。");
+  } else if (composite) {
     const line = chart.items.find(item => item.kind === "line");
     paragraph("概算値 · 折れ線（" + line.series + "）は％、積み上げ棒の寄与度は％ポイントです。引用前に元の統計を確認してください。");
   } else {
     const unit = chart.items[0].unit;
-    paragraph(estimated
+    paragraph(chart.source === "pdf_geometry"
       ? "折れ線 · 概算値（" + unit + "）　点ごとの印字がないため、目盛りと線の高さから計算しました。"
       : "折れ線 · 印字値（" + unit + "）　各点の上の数字を、線の色と年に合わせて並べました。");
     if (multiple) paragraph("「1点目」から順に、その年の左の点から表示します。月は特定していません。");
@@ -437,7 +455,7 @@ function showTimeSeries(chart) {
       data.push([label, ...[...series].map(key => values.get(key) ?? "—")]);
     }
     slot.replaceChildren();
-    const period = composite ? "四半期" : multiple ? "年・順番" : "年";
+    const period = composite ? "四半期" : monthly ? "年月" : multiple ? "年・順番" : "年";
     grid(data, [period, ...series], slot);
   }
   select.addEventListener("change", draw);
@@ -483,6 +501,108 @@ function showDonut(chart) {
   }
 }
 
+// 原図と数値の取得は別々に扱う。表に変換できない図も、原文の画像から表示する。
+let pageImage = null;
+function paintFigures() {
+  if (!pageImage || pageImage.record !== record || currentTab !== "figures") return;
+  for (const canvas of $("content").querySelectorAll("canvas.original")) {
+    const message = canvas.nextElementSibling;
+    if (pageImage.error) {
+      message.textContent = "原図を表示できません。元のPDFを選び直してください。";
+      continue;
+    }
+    const image = pageImage.image;
+    const scale = image.naturalHeight / record.height;
+    const top = Math.max(0, Math.floor(canvas.startY * scale));
+    const bottom = Math.min(image.naturalHeight, Math.ceil(canvas.endY * scale));
+    canvas.width = image.naturalWidth;
+    canvas.height = bottom - top;
+    canvas.getContext("2d").drawImage(image, 0, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    canvas.hidden = false;
+    message.hidden = true;
+  }
+}
+
+function figurePanel(figure, end, expanded) {
+  const box = document.createElement("details");
+  box.className = "figurePanel";
+  box.open = expanded;
+  const heading = document.createElement("summary");
+  heading.textContent = figure ? "原図　" + figure.title : "ページ全体の原図を確認";
+  box.append(heading);
+  // 見出しのすぐ上から、資料名・備考または次の見出しの手前まで。
+  // 図の下に説明がある写真や、境目が不明なページではページ全体を残す。
+  let start = 0;
+  if (figure && figure.caption_bbox && record.height) {
+    const y = figure.caption_bbox[1];
+    start = Math.max(0, y - 10);
+    const note = record.lines.find(line => line.bbox[1] > y + 60 &&
+      /^(資料|出所|出典|備考)[：:]/.test(line.text));
+    if (note) end = Math.min(end, note.bbox[1] - 4);
+    if (end - start < 85 || (!figure.figure_id && y > record.height * .6)) {
+      start = 0;
+      end = record.height;
+    }
+  }
+  const canvas = document.createElement("canvas");
+  canvas.className = "original";
+  canvas.hidden = true;
+  canvas.startY = start;
+  canvas.endY = end;
+  canvas.textContent = heading.textContent;
+  const loading = document.createElement("p");
+  loading.textContent = "原図を読み込んでいます…";
+  box.append(canvas);
+  box.append(loading);
+  const words = record.lines.filter(line => line.bbox[1] >= start && line.bbox[1] < end &&
+      line.role !== "margin" && line.text !== figure?.title).map(line => line.text);
+  if (words.length) {
+    const details = document.createElement("details");
+    const title = document.createElement("summary");
+    title.textContent = "この範囲の文字と数字を見る（項目との対応は未確認）";
+    const text = document.createElement("div");
+    text.textContent = words.join("\n");
+    details.append(title);
+    details.append(text);
+    box.append(details);
+  }
+  $("content").append(box);
+}
+
+function showOriginalFigures(charts, tables) {
+  const figures = (record.figures || []).filter(f =>
+    !/^図\s*\d+[-－ー]\d+(?:において|でみた|・\d+.*より)/.test(f.title));
+  for (const figure of figures) {
+    const parsed = charts.filter(c => c.title === figure.title);
+    const next = figures.find(f => f.caption_bbox?.[1] > figure.caption_bbox?.[1] + 15);
+    if (!parsed.length) paragraph("項目と数値の対応は未確認です。原図と読み取った文字を表示します。");
+    figurePanel(figure, next ? next.caption_bbox[1] - 9 : record.height,
+                true);
+  }
+  // 画像のみの資料や見出しのないグラフにも、原本を確認する手段を残す。
+  if (!figures.length) {
+    if (!tables.length && !charts.length) paragraph("表やグラフの数値を特定できませんでした。");
+    figurePanel(null, record.height, !tables.length && !charts.length);
+  }
+  paintFigures();
+}
+
+// 同じ項目の割合を横に並べる。図中にない年度や読めない値は補わない。
+function showComparison(chart) {
+  if (chart.unit_review) paragraph("横棒 · 印字値　図に単位の明記がありません。原図で確認してください。");
+  else paragraph("横棒 · 印字値（％）　照合できた項目を表示します。「—」は値を確認できなかった箇所です。");
+  const columns = [...new Set(chart.items.map(item => item.series))];
+  const rows = new Map();
+  for (const item of chart.items) {
+    if (!rows.has(item.label)) rows.set(item.label, new Map());
+    rows.get(item.label).set(item.series, item.printed_value);
+  }
+  const panel = document.createElement("div");
+  panel.className = "comparison";
+  $("content").append(panel);
+  grid([...rows].map(([key, values]) => [key, ...columns.map(c => values.get(c))]), ["項目", ...columns], panel);
+}
+
 function renderStructured() {
   $("content").replaceChildren();
   $("content").scrollTop = 0;
@@ -491,17 +611,18 @@ function renderStructured() {
     const tables = (record.table_candidates || []).filter(t =>
       t.rows.some(row => row.some(cell => String(cell ?? "").trim())));
     const charts = record.charts || [];
-    if (!tables.length && !charts.length) {
-      paragraph("このページでは表やグラフの数値を取り出せませんでした。原文や「画像の文字」を確認してください。");
-    }
     charts.forEach((c, i) => {
       paragraph(c.title || `グラフ ${i + 1}`, "h3");
-      if (["quarterly_line_and_stack", "multi_line"].includes(c.chart_type)) {
+      if (c.chart_type === "grouped_percent") {
+        showComparison(c);
+        return;
+      }
+      if (["quarterly_line_and_stack", "multi_line", "annual_stack", "monthly_index"].includes(c.chart_type)) {
         showTimeSeries(c);
         return;
       }
       const axis = c.axis === "left" ? "左軸" : c.axis === "right" ? "右軸" : "";
-      const shape = c.chart_type === "line" ? "折れ線" : c.chart_type === "donut" ? "円グラフ" : "棒";
+      const shape = c.chart_type === "line" ? "折れ線" : ["donut", "pie"].includes(c.chart_type) ? "円グラフ" : "棒";
       paragraph([shape, axis, c.series, ...(c.sample_size_text || []), c.source === "ocr" ? "画像OCR" : "PDF内の文字", c.status === "partial" ? "一部未読" : "要確認"].filter(Boolean).join(" · "));
       if (c.unit_review) paragraph("単位を特定できない値があります。原文の凡例や軸の単位を確認してください。");
       if (c.chart_type === "donut") {
@@ -521,9 +642,7 @@ function renderStructured() {
       });
       grid(rows, ["項目", "印字値", "単位", ...(convert ? ["人数に換算"] : [])]);
     });
-    for (const figure of record.figures || []) {
-      if (!charts.some(c => c.title === figure.title)) paragraph("図の見出し　" + figure.title);
-    }
+    showOriginalFigures(charts, tables);
     tables.forEach((t, i) => {
       paragraph(`表 ${i + 1} · ${t.method === "image_grid_and_ocr" ? "画像の罫線とOCR" : "PDFの罫線"} · 要確認`, "h3");
       if (i === 0) paragraph("元の表と見比べて、見出しや空欄の位置を確認してください。");
@@ -566,6 +685,7 @@ async function showPage(number) {
   const id = ++requestId;
   const nextRecord = await (await api(`/api/page?page=${number}`)).json();
   if (id !== requestId) return;
+  pageImage = null;
   record = nextRecord;
   $("printed").textContent = `紙面 ${record.printed_page ?? "不明"}`;
   $("linecount").textContent = `${record.lines.length}行`;
@@ -589,8 +709,17 @@ async function showPage(number) {
     $("preview").hidden = false;
     placeholder.hidden = true;
     $("imagearea").scrollTop = 0;
+    await $("preview").decode();
+    if (id !== requestId) return;
+    pageImage = {record: nextRecord, image: $("preview")};
+    paintFigures();
   } catch (e) {
-    if (id === requestId) placeholder.textContent = e.message;
+    if (id === requestId) {
+      placeholder.textContent = e.message;
+      placeholder.hidden = false;
+      pageImage = {record: nextRecord, error: true};
+      paintFigures();
+    }
   }
 }
 
