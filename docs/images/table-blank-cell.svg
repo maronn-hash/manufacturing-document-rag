@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="336" viewBox="0 0 880 336" role="img" aria-labelledby="title desc" lang="ja">
+  <title id="title">B社の行と2024年の列をたどる</title>
+  <desc id="desc">架空の売上表。B社の2022年は150万円、2023年のマスは空白、2024年は350万円。空のマスにも場所があります。</desc>
+  <style>
+    text { font-family: "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", Meiryo, sans-serif; font-size: 25px; text-anchor: middle; fill: #233850 }
+    .strong { font-weight: 700 }
+    .white { fill: white; font-size: 27px; font-weight: 700 }
+    .note { font-size: 22px; font-weight: 700 }
+    .blue { fill: #164fa5 }
+    .green { fill: #006c61 }
+    .number { font-size: 34px; font-weight: 700 }
+  </style>
+  <rect width="880" height="336" fill="#ffffff"/>
+  <rect x="20" y="16" width="840" height="248" fill="#fff"/>
+  <path d="M20 16H860V78H20Z" fill="#f0f4f8"/>
+  <rect x="640" y="16" width="220" height="248" fill="#e6efff"/>
+  <rect x="20" y="140" width="620" height="62" fill="#e2f6f1"/>
+  <rect x="420" y="140" width="220" height="62" fill="#fff"/>
+  <path d="M20 16H860V264H20ZM200 16V264M420 16V264M640 16V264M20 78H860M20 140H860M20 202H860" stroke="#a1b1c3" stroke-width="1.5" fill="none"/>
+  <rect x="20" y="140" width="180" height="62" class="green"/>
+  <rect x="640" y="16" width="220" height="62" class="blue"/>
+  <rect x="640" y="140" width="220" height="62" fill="#1f3958"/>
+  <rect x="429" y="147" width="202" height="48" rx="5" stroke="#b05a0a" stroke-width="2.5" stroke-dasharray="7 5" fill="none"/>
+  <g class="strong">
+    <text x="110" y="56">会社名</text><text x="310" y="56">2022年</text><text x="530" y="56">2023年</text><text x="750" y="56" class="white">2024年</text>
+  </g>
+  <text x="110" y="118">A社</text><text x="310" y="118">100万円</text><text x="530" y="118">200万円</text><text x="750" y="118">300万円</text>
+  <text x="110" y="180" class="white">B社</text><text x="310" y="180">150万円</text><text x="750" y="180" class="white">350万円</text>
+  <text x="110" y="242">C社</text><text x="310" y="242">200万円</text><text x="530" y="242">300万円</text><text x="750" y="242">400万円</text>
+  <path d="M818 94H842L830 111Z M818 115H842L830 132Z" class="blue"/>
+  <path d="M373 160V182L389 171Z M393 160V182L409 171Z" class="green"/>
+  <path d="M438 190V306H350" fill="none" stroke="#b05a0a" stroke-width="2.5"/>
+  <circle cx="438" cy="190" r="5" fill="#b05a0a"/>
+  <text x="210" y="314" class="note" style="fill:#944709">2023年は空欄のまま残す</text>
+  <text x="655" y="314" class="note">B社の2024年の売上は350万円</text>
+</svg>

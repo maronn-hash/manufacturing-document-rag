@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="264" viewBox="0 0 880 264" role="img" aria-labelledby="title desc" lang="ja">
+  <title id="title">どちらも「選定件数」。上の見出しで区別します</title>
+  <desc id="desc">保持者の下の選定件数は53件、保持者数は62人。保存団体の下の選定件数は43件。白書の表424-1から見出しが2段の部分を抜粋。</desc>
+  <style>
+    text { font-family: "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", Meiryo, sans-serif; font-size: 25px; text-anchor: middle; fill: #233850 }
+    .strong { font-weight: 700 }
+    .white { fill: white; font-size: 27px; font-weight: 700 }
+    .note { font-size: 22px; font-weight: 700 }
+    .blue { fill: #164fa5 }
+    .green { fill: #006c61 }
+    .number { font-size: 34px; font-weight: 700 }
+  </style>
+  <rect width="880" height="264" fill="#ffffff"/>
+  <g transform="translate(20 16)">
+    <rect y="1" width="410" height="230" rx="10" fill="#f6f8fb" stroke="#bbc9d6"/>
+    <rect y="60" width="205" height="170" fill="#eaf2ff"/>
+    <path d="M0 60V10Q0 0 10 0H400Q410 0 410 10V60Z" class="blue"/>
+    <text x="205" y="39" class="white">保持者</text>
+    <path d="M205 60V231M0 140H410" stroke="#b4c4d4" stroke-width="1.5"/>
+    <text x="102" y="108" class="strong blue">選定件数</text>
+    <text x="308" y="108">保持者数</text>
+    <circle cx="102" cy="140" r="17" fill="#eaf2ff"/>
+    <path d="M99 126H105V141H114L102 154 90 141H99Z" class="blue"/>
+    <text x="102" y="202" class="number blue">53件</text>
+    <text x="308" y="200">62人</text>
+  </g>
+  <g transform="translate(450 16)">
+    <rect y="1" width="410" height="230" rx="10" fill="#f6f8fb" stroke="#bbc9d6"/>
+    <rect y="60" width="205" height="170" fill="#e0f6ef"/>
+    <path d="M0 60V10Q0 0 10 0H400Q410 0 410 10V60Z" class="green"/>
+    <text x="205" y="39" class="white">保存団体</text>
+    <path d="M205 60V231M0 140H410" stroke="#b4c4d4" stroke-width="1.5"/>
+    <text x="102" y="108" class="strong green">選定件数</text>
+    <text x="308" y="108">保存団体数</text>
+    <circle cx="102" cy="140" r="17" fill="#e0f6ef"/>
+    <path d="M99 126H105V141H114L102 154 90 141H99Z" class="green"/>
+    <text x="102" y="202" class="number green">43件</text>
+    <text x="308" y="200">45(38)団体</text>
+  </g>
+</svg>
