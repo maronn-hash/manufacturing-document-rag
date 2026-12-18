@@ -9,20 +9,25 @@
       ↓
     画面に進捗を表示 → 結果を output から読み、原文と並べて表示
 
+      ↓ 「資料とチャット」
+    chunks.py が質問に関連する抜粋を探し、出典を画面に返す
+
 【このコードで使う用語】
+    index    資料を検索するための索引。どの抜粋がどのページにあるかを保持する。
     state    現在選んでいるPDF、処理の進み具合、終了した結果をまとめたもの。
     GET      ページの画像や進捗など、すでにある情報を画面から取りに来る操作。
     POST     PDFを選ぶ、開始する、中止するなど、アプリの状態を変える操作。
     worker   読み取り中も画面を操作できるように、別の処理として実行する関数。
 
 【コードのたどり方】
-    起動方法は第5章の main、ボタンから先の流れは第4章の do_POST を参照。
+    起動方法は第6章の main、ボタンから先の流れは第5章の do_POST を参照。
     例として「読み取り開始」は /api/start を通って第3章の start_reading に進む。
 """
 from __future__ import annotations
 
 import argparse
 import io
+import importlib.util
 import json
 import os
 import subprocess
@@ -53,6 +58,9 @@ PACKAGES = [
     'Pillow==12.3.0',
     'pypdf==6.18.0',
     'numpy>=1.26,<3',
+    'pykakasi>=2.3,<3',
+    'onnxruntime>=1.20,<2',
+    'tokenizers>=0.21,<0.24',
 ]
 
 
@@ -73,7 +81,9 @@ def prepare_runtime():
     """未導入の部品があるときだけ、専用のPython環境を作って起動し直します。"""
     try:
         import pdfplumber, pypdfium2, PIL, pypdf, numpy
-        return
+        # 推論用のDLLは意味検索を使うときだけ読み込む。
+        if all(importlib.util.find_spec(name) for name in ("pykakasi", "onnxruntime", "tokenizers")):
+            return
     except ImportError:
         pass
 
@@ -83,7 +93,8 @@ def prepare_runtime():
         print("このアプリ用の実行環境を準備しています。", flush=True)
         venv.EnvBuilder(with_pip=True).create(folder)
     check = subprocess.run(
-        [str(python), "-c", "import pdfplumber, pypdfium2, PIL, pypdf, numpy"],
+        [str(python), "-c", "import pdfplumber, pypdfium2, PIL, pypdf, numpy, importlib.util; "
+         "assert all(importlib.util.find_spec(x) for x in ('pykakasi','onnxruntime','tokenizers'))"],
         capture_output=True,
     )
     if check.returncode:
@@ -102,7 +113,10 @@ if __name__ == "__main__":
 
 # 必要な部品がそろってから、読み取りの処理を読み込みます。
 from pdf_reader import WARNING_LABELS, ExtractionCancelled, extract_pdf, file_hash
-from images import render_page, ocr_status, local_vision_models
+import semantic
+from answers import continue_question
+from chunks import METHODS, KeywordIndex, answer_question, json_lines
+from images import local_models, render_page, ocr_status, local_vision_models
 
 
 # ============================================================
@@ -120,6 +134,7 @@ class ReviewState:
         self.source_name = self.source.name if self.source else ""
         self.result = None
         self.records = {}
+        self.index = None
         self.summary = None
         self.status = "idle"
         self.message = "PDFを選んで、読み取りを開始してください。"
@@ -136,7 +151,10 @@ class ReviewState:
         records = json.loads((result / "pages.json").read_text(encoding="utf-8"))
         if self.source and file_hash(self.source) != summary["source_sha256"]:
             raise ValueError("原文PDFと抽出結果が一致しません。")
+        # 過去に保存した資料も、現在の分割ルールで索引を作り直す。
+        index = KeywordIndex(records)
         with self.lock:
+            self.index = index
             self.result, self.summary = result, summary
             self.records = {r["pdf_page"]: r for r in records}
             self.status = "done"
@@ -202,6 +220,7 @@ def save_uploaded_pdf(state: ReviewState, body: bytes, raw_name: str) -> None:
     source.write_bytes(body)
     state.source, state.source_name = source, name
     state.records, state.summary, state.result = {}, None, None
+    state.index = None
     state.status, state.message = (
         "idle",
         "PDFを選択しました。読み取りを開始できます。",
@@ -230,6 +249,7 @@ def start_reading(state: ReviewState, data: dict) -> None:
     state.status, state.message = "running", "PDFを確認しています…"
     state.done = state.total = 0
     state.records, state.summary, state.result = {}, None, None
+    state.index = None
 
     def progress(n, total, message):
         """処理済みページ数と表示メッセージを更新します。"""
@@ -268,7 +288,49 @@ def start_reading(state: ReviewState, data: dict) -> None:
 
 
 # ============================================================
-# 4. ブラウザからの依頼を受け付ける
+# 4. 資料の検索と質問への回答
+# ============================================================
+
+
+def search_chunks(state: ReviewState, data: dict) -> dict:
+    """入力が空なら表示中のページの抜粋を、入力があれば資料全体の検索結果を返す。"""
+    mode = data.get("method", "C")
+    query = data.get("query", "")
+    offset = data.get("offset", 0)
+    if state.index is None:
+        raise ValueError("先にPDFを読み取ってください。")
+    if mode not in METHODS or not isinstance(query, str) or len(query) > 200:
+        raise ValueError("分割方式またはキーワードを確認してください。")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("表示位置が正しくありません。")
+
+    page = None if query.strip() else int(data["page"])
+    return state.index.find(mode, query, page, offset=offset)
+
+
+def ask_document(state: ReviewState, data: dict) -> dict:
+    """質問を受け取った時点の資料を使う。回答待ちの間も別のページを開ける。"""
+    method = data.get("method", "C")
+    model = data.get("model", "")
+    question = data.get("question", "")
+    if method not in METHODS or not isinstance(question, str) or not 1 <= len(question.strip()) <= 400:
+        raise ValueError("質問とモデルの指定を確認してください。")
+    if not isinstance(model, str) or len(model) > 200:
+        raise ValueError("質問とモデルの指定を確認してください。")
+
+    with state.lock:
+        index = state.index
+    if index is None:
+        raise ValueError("先に資料を読み取ってください。")
+    previous = data.get("previous", "")
+    if not isinstance(previous, str) or len(previous) > 400:
+        raise ValueError("直前の質問を確認してください。")
+    question = continue_question(previous, question)
+    return answer_question(index, method, question, model)
+
+
+# ============================================================
+# 5. ブラウザからの依頼を受け付ける
 # ============================================================
 
 
@@ -349,6 +411,10 @@ def handler_for(state):
                     self.json(state.info())
                 elif route == "/api/environment":
                     self.json({"ocr": ocr_status(), "vision": local_vision_models()})
+                elif route == "/api/search-model":
+                    self.json({"ready": semantic.ready()})
+                elif route == "/api/text-models":
+                    self.json(local_models("completion"))
                 elif route == "/api/page":
                     page = int(params.get("page", ["0"])[0])
                     with state.lock:
@@ -378,6 +444,14 @@ def handler_for(state):
                     self.send_data(data, "image/png")
                 elif route == "/api/download":
                     name = params.get("name", [""])[0]
+                    index = state.index
+                    # 古い結果フォルダーを変更せず、現在の抜粋を保存できるようにする。
+                    chunk_files = {f"chunks_{mode}.jsonl": mode for mode in METHODS}
+                    if index and name in chunk_files:
+                        mode = chunk_files[name]
+                        data = json_lines(index.chunks[mode])
+                        self.send_data(data, "application/octet-stream", download=name)
+                        return
                     if (
                         name
                         not in {
@@ -398,7 +472,12 @@ def handler_for(state):
                         with zipfile.ZipFile(
                             buffer, "w", zipfile.ZIP_DEFLATED
                         ) as archive:
+                            if index:
+                                for filename, mode in chunk_files.items():
+                                    archive.writestr(filename, json_lines(index.chunks[mode]))
                             for file in state.result.rglob("*"):
+                                if file.name in chunk_files:
+                                    continue
                                 if file.is_file() and file.suffix in {
                                     ".json",
                                     ".jsonl",
@@ -435,6 +514,17 @@ def handler_for(state):
                     self.json({"error": "ファイルは200MB以内で選んでください。"}, 413)
                     return
                 body = self.rfile.read(size)
+                if route == "/api/install-search":
+                    # 利用者が画面で選んだときだけ、固定の配布元からモデルを取得する。
+                    try:
+                        semantic.install()
+                        self.json({"ready": True})
+                    except Exception:
+                        self.json({"error": "モデルを取得できません。空き容量とネット接続を確認してください。文字検索は引き続き使えます。"}, 400)
+                    return
+                if route == "/api/ask":
+                    self.json(ask_document(state, json.loads(body)))
+                    return
                 with state.lock:
                     if state.status == "running" and route != "/api/cancel":
                         self.json(
@@ -444,7 +534,9 @@ def handler_for(state):
                             409,
                         )
                         return
-                    if route == "/api/upload":
+                    if route == "/api/chunks":
+                        self.json(search_chunks(state, json.loads(body)))
+                    elif route == "/api/upload":
                         raw_name = self.headers.get("X-File-Name", "document.pdf")
                         save_uploaded_pdf(state, body, raw_name)
                         self.json(state.info())
@@ -474,7 +566,7 @@ def handler_for(state):
 
 
 # ============================================================
-# 5. このPCだけで開ける確認画面を起動する
+# 6. このPCだけで開ける確認画面を起動する
 # ============================================================
 
 

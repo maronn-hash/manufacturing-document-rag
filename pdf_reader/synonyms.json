@@ -1,0 +1,15 @@
+{
+  "groups": [
+    ["DX", "デジタルトランスフォーメーション", "Digital Transformation"],
+    ["GX", "グリーントランスフォーメーション"],
+    ["IoT", "モノのインターネット", "Internet of Things"],
+    ["GDP", "国内総生産", "Gross Domestic Product"],
+    ["R&D", "研究開発"],
+    ["AI", "人工知能", "Artificial Intelligence"],
+    ["LLM", "大規模言語モデル", "Large Language Model"],
+    ["自己回帰言語モデル", "自己回帰モデル", "ARモデル", "Autoregressive Language Model"],
+    ["有給休暇", "年次有給休暇", "年休"],
+    ["人手不足", "人員不足", "人手が足りない", "人が足りない", "人が足りず"],
+    ["公開日", "リリース日"]
+  ]
+}

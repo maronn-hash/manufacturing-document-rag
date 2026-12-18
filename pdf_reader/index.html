@@ -113,7 +113,55 @@ tr:nth-child(even) { background:#faf8fc}
   .filebar { flex-wrap: wrap; }
   .nav { flex-wrap: wrap; }
 }
+/* 質問は右、回答は左。長い引用は必要なときだけ開く。 */
 .tabs button {padding-inline:9px}
+#chatBox {background:white;border:1px solid #ded8eb;border-radius:16px;overflow:hidden;margin:0 0 22px;box-shadow:0 3px 10px #36205606}
+.chatHead,.chatTools,#askForm,.replyActions {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.chatHead {padding:13px 20px;border-bottom:1px solid #eae6f2}
+.chatHead h2 {margin:0 auto 0 0;font-size:16px;color:#392858}
+.chatIcon {display:grid;place-items:center;width:32px;height:32px;background:#ede7f9;color:#6d4a9f;border-radius:10px}
+.chatHead label {flex-direction:row;align-items:center;min-width:0}
+#chatModel {padding:7px 10px;max-width:100%;min-width:0;font-size:13px}
+#chatBox button {font-size:13px;line-height:1.55;padding:6px 12px;border-radius:9px}
+#chatBox .quiet {border-color:transparent;font-weight:500}
+#chatBox button[aria-expanded=true] {background:#f4f0fc;color:#61418c}
+.chatTools {padding:10px 20px;border-bottom:1px solid #eae6f2;font-size:12px;color:#645775}
+#history {min-height:162px;max-height:clamp(300px,53vh,560px);overflow:auto;overscroll-behavior:contain;background:#f9f8fc;line-height:1.75;scrollbar-gutter:stable}
+.thread {max-width:1000px;margin:auto;padding:18px 24px;overflow-wrap:anywhere}
+.thread+.thread {padding-top:0}
+.outgoing {margin:0 0 14px auto;background:#6b4ba0;color:white;width:fit-content;max-width:80%;border-radius:17px 17px 4px 17px;padding:10px 16px;white-space:pre-wrap}
+.incoming {width:fit-content;max-width:90%;padding:12px 17px;background:white;border:1px solid #e8e2f1;border-radius:4px 17px 17px 17px}
+.incoming p {margin:0;white-space:pre-line}
+#history .muted,#history small {display:block;color:#71657f;font-size:12px}
+#history .choices,.replyActions {display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+#history .choices:empty {display:none}
+#history .choices button {border-radius:20px;background:#f7f3ff;color:#624094;border-color:#e1d6f4;font-weight:600}
+#history .choices button:hover {background:#ece3ff}
+#history .claim+.claim {border-top:1px solid #ece8f3;margin-top:12px;padding-top:12px}
+#history .claim p {font-size:15px;color:#302243}
+#history .estimate {color:#8a570c;font-size:12px;background:#fff5db;padding:2px 6px;border-radius:5px;margin-right:8px}
+#history details {margin-top:9px;font-size:13px}
+#history summary {cursor:pointer;color:#654793;overflow-wrap:anywhere}
+#history blockquote {margin:7px 0 10px;border-left:3px solid #bea8de;padding-left:11px;white-space:pre-wrap;color:#504960}
+#history .sourceLink {background:#f7f4fc;color:#62438f;font-size:12px;padding:4px 10px;margin-top:6px}
+#history .sourceLink:hover {background:#ede5f8}
+#askForm {padding:13px 18px;border-top:1px solid #ebe6f4;flex-wrap:nowrap}
+#askForm #question {flex:1;min-width:0;border:1px solid #dcd6e7;border-radius:12px;padding:13px 16px;font-size:15px}
+#askForm #question:focus {outline:2px solid #8965be;outline-offset:1px}
+#askForm #sendQuestion {display:flex;align-items:center;justify-content:center;gap:8px;border-radius:12px;padding:12px 22px;font-size:14px}
+@media(max-width:650px){
+main {padding:10px}
+.chatHead {padding:10px;gap:5px}
+.chatHead label {width:100%;order:5}
+#chatModel {flex:1}
+.thread {padding:15px 10px}
+.incoming {max-width:98%;padding:10px 12px}
+#askForm {padding:10px;gap:6px}
+#askForm #sendQuestion {padding:12px}
+#sendQuestion svg {display:none}
+.filebar {flex-wrap:wrap}
+.chatTools {padding:10px}
+}
 #pageErrors {color:#823911; background:#fff4df; padding:10px 14px; margin:10px 0 0; border-radius:8px; font-size:13px}
 #content .figurePanel {white-space:normal; margin:12px 0 18px; border:1px solid #dcd6ea; border-radius:9px; overflow:hidden}
 .figurePanel summary {cursor:pointer; padding:10px 14px; color:#533e7b; font-weight:600; background:#f6f4fb}
@@ -169,6 +217,26 @@ tr:nth-child(even) { background:#faf8fc}
 <button data-download="extracted.txt">テキスト</button>
 <button data-download="summary.json">処理結果</button></div>
 </section>
+<section id="chatBox" hidden aria-labelledby="chatTitle">
+  <div class="chatHead">
+    <span class="chatIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8M8 13h5"/></svg></span>
+    <h2 id="chatTitle">資料とチャット</h2>
+    <label>回答方法<select id="chatModel"><option value="@reader">資料から回答（AIなし）</option></select></label>
+    <button id="chatSettings" aria-controls="chatTools" aria-expanded="false" class="quiet">設定</button>
+    <button id="clearChat" type="button">新しい会話</button>
+  </div>
+  <div class="chatTools" id="chatTools" hidden>
+    <button id="refreshModels">モデルを再確認</button>
+    <span id="modelHint" role="status"></span>
+    <button type="button" id="addSearch" hidden>意味検索を追加（約128 MB）</button>
+    <span id="searchHint" role="status"></span>
+  </div>
+  <div id="history" role="log" aria-live="polite" aria-label="会話履歴" tabindex="0"></div>
+  <form id="askForm">
+    <input id="question" type="text" maxlength="400" autocomplete="off" aria-label="メッセージ" placeholder="資料について質問する" required>
+    <button type="submit" id="sendQuestion" class="primary">送信<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+  </form>
+</section>
 <section class="review">
 <div class="reviewbar">
 <div class="nav">
@@ -203,10 +271,10 @@ tr:nth-child(even) { background:#faf8fc}
 <!-- 3　ボタンと画面表示の処理 -->
 <script nonce="__APP_NONCE__">
 // 【全体の流れ】
-// PDFを選ぶ → 読み取りを依頼 → 進捗を確認 → ページの原文と結果を並べる。
-// 画面の「読み取り開始」は第6節から app.py の /api/start を呼ぶ。
-// info はアプリ全体の状態、record は表示中の1ページ分の結果。
-// PDFから読み取った文字は textContent で表示し、HTMLとして実行しない。
+// PDFを選ぶ → 読み取り開始 → 原文と結果を表示 → チャットで質問と出典を確認。
+// 画面の操作は app.py 経由で各処理につながる。検索の仕組みは chunks.py を参照。
+// info はアプリ全体の状態、record は表示中のページ、currentTab は選択中のタブ。
+// PDFから取り出した文字は textContent で表示し、HTMLとして実行しない。
 "use strict";
 
 // ============================================================
@@ -283,6 +351,7 @@ function updateStatus(data) {
   $("start").disabled = running || !data.has_pdf;
   $("previous").disabled = running || !data.has_pdf;
   $("cancel").disabled = !running;
+  $("chatBox").hidden = !data.summary;
   if (data.summary) {
     $("metrics").hidden = false;
     $("count").textContent = data.summary.processed_pages.toLocaleString();
@@ -294,6 +363,7 @@ function updateStatus(data) {
     const resultKey = data.summary.created_at + data.summary.processed_pages;
     if (lastResult !== resultKey) {
       lastResult = resultKey;
+      resetChat();
       $("page").replaceChildren(...data.pages.map(n => {
         const opt = document.createElement("option");
         opt.value = n;
@@ -624,7 +694,7 @@ function renderStructured() {
       const axis = c.axis === "left" ? "左軸" : c.axis === "right" ? "右軸" : "";
       const shape = c.chart_type === "line" ? "折れ線" : ["donut", "pie"].includes(c.chart_type) ? "円グラフ" : "棒";
       paragraph([shape, axis, c.series, ...(c.sample_size_text || []), c.source === "ocr" ? "画像OCR" : "PDF内の文字", c.status === "partial" ? "一部未読" : "要確認"].filter(Boolean).join(" · "));
-      if (c.unit_review) paragraph("単位を特定できない値があります。原文の凡例や軸の単位を確認してください。");
+      if (c.unit_review) paragraph("単位を特定できない値があります。この系列は自動回答の根拠から外しています。");
       if (c.chart_type === "donut") {
         showDonut(c);
         return;
@@ -742,6 +812,7 @@ $("file").addEventListener("change", async e => {
       },
       body: file
     });
+    resetChat();
     record = null;
     lastResult = null;
     ++requestId;
@@ -850,6 +921,206 @@ async function environment() {
   }
 }
 
+// ============================================================
+// 8. 質問・回答・根拠の抜粋を画面に表示する
+// ============================================================
+
+// 質問の履歴はこのタブ内だけに置き、別のPDFを開いたら消します。
+let conversation = 0;
+let waitingForPeriod = "";
+function showSearchMode(ready) {
+  $("addSearch").hidden = ready;
+  $("searchHint").textContent = ready ?
+    "文字＋意味検索 · 初回の質問時にPC内で索引を作成します。" :
+    "文字検索＋同義語 · モデルを追加すると言い換えも探せます。";
+}
+async function searchMode() {
+  try {
+    showSearchMode((await (await api("/api/search-model")).json()).ready);
+  } catch (e) {
+    $("searchHint").textContent = e.message;
+  }
+}
+$("addSearch").onclick = async () => {
+  if (!confirm("Hugging Faceから多言語MiniLM（約128 MB）をこのPCに保存します。PDFや質問は送信しません。続けますか？")) return;
+  $("addSearch").disabled = true;
+  $("searchHint").textContent = "モデルを取得しています。文字検索はそのまま使えます。";
+  try {
+    showSearchMode((await post("/api/install-search")).ready);
+  } catch (e) {
+    $("searchHint").textContent = e.message;
+  } finally {
+    $("addSearch").disabled = false;
+  }
+};
+$("chatSettings").onclick = () => {
+  const tools = $("chatTools");
+  tools.hidden = !tools.hidden;
+  $("chatSettings").setAttribute("aria-expanded", String(!tools.hidden));
+};
+
+function element(parent, tag, text, className = "") {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = className;
+  parent.append(el);
+  return el;
+}
+
+function resetChat() {
+  conversation++;
+  waitingForPeriod = "";
+  $("history").replaceChildren();
+  $("question").value = "";
+  $("question").placeholder = "資料について質問する";
+  $("sendQuestion").disabled = false;
+  const row = element($("history"), "div", "", "thread");
+  const greeting = element(row, "div", "", "incoming");
+  element(greeting, "p", "この資料について、何を知りたいですか？");
+  element(greeting, "small", "例　GDPの成長率を教えて　／　33ページを要約して");
+}
+
+let modelChosen = false;
+$("chatModel").onchange = () => { modelChosen = true; };
+async function listModels() {
+  try {
+    const data = await (await api("/api/text-models")).json();
+    const menu = $("chatModel");
+    const previous = menu.value;
+    menu.replaceChildren(new Option("資料から回答（AIなし）", "@reader"));
+    for (const name of data.models) menu.add(new Option(name, name));
+    const preferred = modelChosen ? previous : "qwen3:4b-instruct-cpu";
+    if (data.models.includes(preferred)) menu.value = preferred;
+    $("modelHint").textContent = data.models.length ? "要約にはPC内の回答モデルを選択できます。" : "回答モデルが見つかりません。Ollamaの起動を確認してください。";
+  } catch (e) {
+    $("modelHint").textContent = "モデルの一覧を取得できませんでした。";
+  }
+}
+$("refreshModels").onclick = listModels;
+$("clearChat").onclick = () => {
+  resetChat();
+  $("question").focus();
+};
+
+// 引用元のページを開き、グラフや該当する文章の位置まで移動する。
+function pageButton(parent, item) {
+  const label = "PDF " + item.pdf_page + "ページ" + (item.printed_page ? "（紙面" + item.printed_page + "）" : "");
+  const button = element(parent, "button", label + "の原文を開く", "sourceLink");
+  button.type = "button";
+  button.onclick = async () => {
+    $("page").value = item.pdf_page;
+    document.querySelector('[data-tab="text"]').click();
+    try {
+      await showPage(item.pdf_page);
+      if (record?.pdf_page !== item.pdf_page) return;
+      const box = item.bbox || record.lines.find(l => l.line_id === item.line_ids?.[0])?.bbox;
+      if (box) {
+        await $("preview").decode();
+        $("imagearea").scrollTop = Math.max(0, box[1] / record.height * $("preview").clientHeight - 40);
+      }
+      $("imagearea").scrollIntoView({block:"center"});
+    } catch (e) { error(e.message); }
+  };
+}
+
+function replyTo(parent, data) {
+  parent.replaceChildren();
+  if (data.notice) element(parent, "p", data.notice);
+  if (data.mode === "clarify") {
+    const choices = element(parent, "div", "", "choices");
+    for (const period of data.suggestions || []) {
+      const button = element(choices, "button", period);
+      button.type = "button";
+      button.onclick = () => {
+        if ($("sendQuestion").disabled) return;
+        $("question").value = period;
+        $("askForm").requestSubmit();
+      };
+    }
+    return;
+  }
+  const facts = data.citations || [];
+  if (data.mode === "ai") element(parent, "small", "AIの回答　引用と原文をご確認ください。");
+  for (const fact of facts) {
+    const item = data.items[fact.source - 1];
+    const card = element(parent, "div", "", "claim");
+    const answer = element(card, "p", "");
+    if (fact.estimated) element(answer, "span", "概算", "estimate");
+    answer.append(document.createTextNode(fact.answer));
+    const source = element(card, "details", "");
+    element(source, "summary", "引用を確認");
+    element(source, "small", item.title || item.kind);
+    element(source, "blockquote", fact.quote);
+    pageButton(card, item);
+  }
+  // 会話を読みやすくするため、ほかの候補は折りたたむ。
+  const others = data.items.filter((item, i) => !facts.some(f => f.source === i + 1));
+  if (!others.length) return;
+  const sources = element(parent, "details", "", "sources");
+  element(sources, "summary", (facts.length ? "ほかの関連箇所" : "関連箇所") + "（" + others.length + "件）");
+  sources.open = !facts.length && data.mode === "search";
+  for (const item of others) {
+    const detail = element(sources, "details", "");
+    element(detail, "summary", "PDF " + item.pdf_page + "ページ　" + (item.title || item.kind));
+    element(detail, "blockquote", [item.text, ...(item.notes || [])].join("\n"));
+    pageButton(detail, item);
+  }
+}
+
+$("askForm").onsubmit = async event => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  if (!question || $("sendQuestion").disabled) return;
+  const request = conversation;
+  const model = $("chatModel").value;
+  const previous = waitingForPeriod;
+  waitingForPeriod = "";
+  // 過去の選択肢が別の質問の回答として送られないようにする。
+  $("history").querySelectorAll(".choices").forEach(group => group.remove());
+  $("question").value = "";
+  $("question").placeholder = "メッセージを入力";
+  $("sendQuestion").disabled = true;
+  const history = $("history");
+  const turn = element(history, "div", "", "thread");
+  element(turn, "div", question, "outgoing");
+  const response = element(turn, "div", "", "incoming");
+  const status = element(response, "p", "資料を確認しています…", "muted");
+  history.scrollTop = history.scrollHeight;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (request !== conversation) return clearInterval(timer);
+    status.textContent = "資料を確認しています…　" + Math.floor((Date.now() - started) / 1000) + "秒";
+  }, 1000);
+  try {
+    const data = await post("/api/ask", {question, previous, model, method:"C"});
+    if (request !== conversation) return;
+    const nearEnd = history.scrollHeight - history.scrollTop - history.clientHeight < 70;
+    waitingForPeriod = data.followup || "";
+    replyTo(response, data);
+    if (data.mode === "clarify" && data.followup) {
+      $("question").placeholder = data.suggestions.length ? "期間を選ぶか、ここに入力" : "調べたい年や期間を入力";
+    }
+    if (nearEnd) {
+      history.scrollTop += Math.min(history.scrollHeight - history.clientHeight - history.scrollTop,
+        turn.getBoundingClientRect().top - history.getBoundingClientRect().top - 12);
+    }
+  } catch (e) {
+    response.textContent = e.message;
+  } finally {
+    clearInterval(timer);
+    if (request === conversation) {
+      $("sendQuestion").disabled = false;
+      if (document.activeElement === document.body || document.activeElement === $("sendQuestion")) {
+        $("question").focus({preventScroll:true});
+      }
+    }
+  }
+};
+
+// ============================================================
+// 9. アプリから開いたときだけ通信を始める
+// ============================================================
+
 // HTMLファイルを直接開いたときは、操作できないボタンを表示しない。
 if (location.protocol === "file:" || !token) {
   const note = document.createElement("p");
@@ -858,6 +1129,8 @@ if (location.protocol === "file:" || !token) {
 } else {
   poll();
   environment();
+  listModels();
+  searchMode();
 }
 </script>
 

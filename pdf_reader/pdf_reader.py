@@ -8,6 +8,8 @@
     本文・表・グラフの候補
       ↓ ページをまたいで繰り返す章名などを本文から分ける
     画面で確認するデータ、本文のテキスト、表とグラフのCSV
+      ↓ chunks.py の save_chunks に渡す
+    方式A・B・Cで分けた抜粋と、元のページに戻るための出典
 
 【このコードで使う用語】
     record      1ページ分の読み取り結果。本文、図表、出典、注意点が入る。
@@ -44,6 +46,7 @@ from typing import Callable
 import pdfplumber
 from pypdf import PdfReader
 
+from chunks import save_chunks
 from images import (
     analyze, extract_bar_charts, extract_image_tables, join_words,
     local_vision_models, native_charts, ocr_session, ocr_status, prepare_ocr_image,
@@ -152,8 +155,11 @@ def extract_pdf(
         organize_text(records, profile)
 
         # 5. 読み取り結果と、確認が必要なページの一覧を保存する。
+        # ページ全体の記録と、検索するための短い抜粋は別々に保存する。
+        chunk_counts = save_chunks(run, records)
         save_results(run, records)
         summary = build_summary(document, records, options, ocr_config, started)
+        summary["chunk_counts"] = chunk_counts
         write_json(run / "summary.json", summary)
         status = "completed_with_errors" if summary["pages_with_processing_errors"] else "completed"
         write_json(status_file, {"status": status, "processed_pages": len(records)})

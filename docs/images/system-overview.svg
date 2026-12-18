@@ -58,7 +58,7 @@
     <text x="609" y="447" class="branch"><tspan x="609" dy="0">ある</tspan></text>
     <text x="868" y="447" class="branch"><tspan x="868" dy="0">足りない</tspan></text>
     <rect class="step" x="456" y="469" width="228" height="103" rx="6"/>
-    <text x="570" y="514"><tspan x="570" dy="0">AIが回答を作り、</tspan><tspan x="570" dy="27">出典と一緒に表示する</tspan></text>
+    <text x="570" y="514"><tspan x="570" dy="0">回答を作り、</tspan><tspan x="570" dy="27">出典と一緒に表示する</tspan></text>
     <rect class="step" x="700" y="469" width="228" height="103" rx="6"/>
     <text x="814" y="514"><tspan x="814" dy="0">資料からは</tspan><tspan x="814" dy="27">確認できないと伝える</tspan></text>
   </g>

@@ -3,6 +3,8 @@
 /pdf_reader/output/
 /pdf_reader/sample_output/
 /pdf_reader/.venv/
+/pdf_reader/models/
+/pdf_reader/*.log
 __pycache__/
 *.py[cod]
 *.pdf

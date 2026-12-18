@@ -2076,7 +2076,15 @@ def request(path, payload=None, timeout=10):
 
 
 def local_vision_models():
-    """PC内で画像を読み取れるモデルだけを返します。"""
+    """PDFの画像を読み取れるモデルを調べる。"""
+    return local_models("vision")
+
+
+def local_models(capability: str) -> dict:
+    """画像読み取り用（vision）と文章生成用（completion）を用途別に選ぶ。
+
+    PC内のOllamaに登録済みのモデルを確認する。外部のモデルは一覧から除く。
+    """
     try:
         candidates = request("/api/tags").get("models", [])
         result = []
@@ -2093,7 +2101,7 @@ def local_vision_models():
             if detail.get("remote_model") or detail.get("remote_host"):
                 continue
             if (
-                "vision" in detail.get("capabilities", [])
+                capability in detail.get("capabilities", [])
                 and model.get("size", 0) > 1024 * 1024
             ):
                 result.append(name)
